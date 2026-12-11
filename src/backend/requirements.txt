@@ -1,0 +1,13 @@
+# 에이전트 서버 — 기동에 필요한 최소 의존성
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+psycopg[binary]==3.2.3
+python-dotenv==1.0.1
+httpx==0.28.1
+
+# 생성 LLM (LLM_PROVIDER=anthropic 일 때)
+anthropic==0.69.0
+
+# D-15 graph/ 배선에서 주석을 푼다 (증분 3)
+# langgraph
+# langchain-core
