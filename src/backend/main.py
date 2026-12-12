@@ -53,6 +53,7 @@ except ImportError:  # python-dotenv 가 없어도 동작한다
 
 import llm  # noqa: E402  (provider 추상화 — 손대지 않는 단일 지점)
 import session  # noqa: E402  (주체는 여기서만 정해진다 — D-03 4.2절 · G-A3)
+from rag import embed as embedder  # noqa: E402  (임베딩은 전송 판정이 달라 llm.py 와 분리한다 — D-03 3.1절)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
@@ -61,9 +62,36 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 AS_OF_DATE = os.getenv("AS_OF_DATE", "2026-12-10")
 
 # 임베딩은 llm.py 가 아니라 rag/embed.py 소관이다(D-03 3.1절) — 전송 판정이 다르다.
-# 증분 1 에는 rag/ 가 없으므로 /health 는 설정값만 비춘다. D-08 이 실연결 확인으로 바꾼다.
+# ★ D-08: 설정값 비추기를 **실연결 확인**으로 바꿨다. 설정값만 보면 "모델을 안 받은 상태"와
+#   "정상"이 /health 에서 구분되지 않는다. 임베딩은 로컬 호출이고 과금이 없으므로 실제로 부른다.
+#   단 매 호출마다 부르지는 않는다 — 결과를 짧게 캐시한다(상태 확인이 추론 큐를 밀지 않게).
 EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
-EMBED_DIM = 1024
+EMBED_DIM = embedder.DIM
+EMBED_PROBE_TTL_SECONDS = 60.0
+_embed_probe_cache: dict = {"at": 0.0, "value": None}
+
+
+def embedding_status() -> dict:
+    """임베딩 실연결 상태. 60초 캐시 — /health 를 연타해도 추론을 연타하지 않는다."""
+    now = time.monotonic()
+    cached = _embed_probe_cache["value"]
+    if cached is not None and now - _embed_probe_cache["at"] < EMBED_PROBE_TTL_SECONDS:
+        return cached
+    p = embedder.probe()
+    status = {
+        "provider": "ollama",
+        "model": EMBED_MODEL,
+        "dim": EMBED_DIM,
+        # ★ configured 는 D-02 API-001 계약의 칸이다. 증분 2 부터는 **실제로 붙는가**를 담는다
+        "configured": bool(p.get("ok")),
+    }
+    if p.get("ok"):
+        status["dimMeasured"] = p["dimMeasured"]
+        status["elapsedMs"] = p["elapsedMs"]
+    else:
+        status["error"] = p.get("error")
+    _embed_probe_cache.update(at=now, value=status)
+    return status
 KILLSWITCH_DEFAULT = os.getenv("KILLSWITCH_DEFAULT", "false").strip().lower() == "true"
 
 # 기동 거부는 기능이다 — SESSION_SECRET 이 없으면 여기서 멈춘다 (D-03 4.2절).
@@ -212,16 +240,11 @@ def health():
     status = {
         "status": "ok",
         "llm": llm.info(),
-        "embedding": {
-            "provider": "ollama",
-            "model": EMBED_MODEL,
-            "dim": EMBED_DIM,
-            "configured": False,  # D-08 에서 실연결 확인으로 바꾼다
-        },
+        "embedding": embedding_status(),
         "db": "unknown",
         "killswitch": KILLSWITCH_DEFAULT,
         "asOfDate": AS_OF_DATE,
-        "increment": 1,
+        "increment": 2,
     }
 
     if not DATABASE_URL:
@@ -230,8 +253,12 @@ def health():
 
     try:
         with db_cursor() as cur:
-            cur.execute("SELECT 1 AS ok")
-            cur.fetchone()
+            # ★ SELECT 1 로 끝내지 않는다. 그것은 "붙는가"만 알려 주고, D-08 의 확인 지점은
+            #   "시드가 들어갔는가"다 (D-02 API-001 표: connected + customers 5).
+            cur.execute("SELECT count(*) AS n FROM customers")
+            status["customers"] = cur.fetchone()["n"]
+            cur.execute("SELECT count(*) AS n FROM chunks")
+            status["chunks"] = cur.fetchone()["n"]
         status["db"] = "connected"
     except HTTPException as e:
         status["db"] = f"error: {e.detail}"
@@ -241,7 +268,13 @@ def health():
 
 
 # ---------------------------------------------------------------------------
-# GET /customers — 시드 고객 (D-08 시드 적재 뒤: 시드 README 기대 건수가 나와야 한다)
+# GET /customers — 고객 선택 목록 (API-006)
+#
+# ★ D-08 연결의 확인 지점이다. total: 5 가 보이는 것으로 적재를 판정한다.
+# ★ 계약(D-02 API-006): items[] = { customerId, name, holdingsSummary } · total.
+#   연락처 · 생년월일 · 적합성 · 계좌번호를 싣지 않는다 — 화면이 필요로 하지 않고,
+#   suitability 는 **답변을 분기하지 않는 값**이라 밖으로 내보낼 이유가 없다 (CLAUDE.md 도메인 용어).
+# ★ 보유 요약은 account_type 으로만 만든다. 금액 · 금리 · 계좌번호를 넣지 않는다.
 # ---------------------------------------------------------------------------
 @app.get("/customers")
 def list_customers():
@@ -250,44 +283,73 @@ def list_customers():
             """
             SELECT c.customer_id,
                    c.name,
-                   c.birth_date,
-                   c.gender,
-                   c.job,
-                   count(ct.contract_id) FILTER (WHERE ct.status = '유효') AS active_contracts
+                   -- 정상 계좌의 종류만 모은다. status 를 거르지 않으면 C005 의 해지(완제) 대출이
+                   -- 보유 상품으로 보이고, 선택 화면이 사실과 다른 상태를 보여 준다
+                   array_remove(array_agg(DISTINCT a.account_type)
+                                FILTER (WHERE a.status = '정상'), NULL) AS types
               FROM customers c
-              LEFT JOIN contracts ct ON ct.customer_id = c.customer_id
-             GROUP BY c.customer_id, c.name, c.birth_date, c.gender, c.job
+              LEFT JOIN accounts a ON a.customer_id = c.customer_id
+             GROUP BY c.customer_id, c.name
              ORDER BY c.customer_id
             """
         )
         rows = cur.fetchall()
 
-    # 전화번호·이메일은 내보내지 않는다 (PII — D-13 마스킹 전까지 노출 금지)
-    return {"count": len(rows), "customers": rows}
+    # 나열 순서를 고정한다 — DISTINCT 집계 순서는 보장되지 않는다
+    order = ["입출금", "정기예금", "정기적금", "신용대출"]
+    items = []
+    for r in rows:
+        types = sorted(r["types"] or [], key=lambda x: order.index(x) if x in order else 99)
+        items.append(
+            {
+                "customerId": r["customer_id"],
+                "name": r["name"],
+                # 정상 계좌가 없는 고객(전부 해지)은 빈 문자열이 아니라 그 사실을 적는다
+                "holdingsSummary": " · ".join(types) if types else "정상 계좌 없음",
+            }
+        )
+
+    return ok({"items": items, "total": len(items)})
 
 
 # ---------------------------------------------------------------------------
-# GET /customers/{customer_id} — 세션 확립용
+# GET /customers/{customer_id} — 고객 1건 (운영 · 확인용)
+#
+# ★ 세션 확립에 쓰지 않는다. 주체는 POST /sessions 한 곳에서만 정해진다 (G-A3).
+# ★ 계좌번호 · 잔액 · 금리를 싣지 않는다. 그 값들은 세션이 확립된 뒤 /me/* (증분 3)로만 나간다.
 # ---------------------------------------------------------------------------
 @app.get("/customers/{customer_id}")
 def get_customer(customer_id: str):
     with db_cursor() as cur:
-        cur.execute(
-            "SELECT customer_id, name, birth_date, gender, job FROM customers WHERE customer_id = %s",
-            (customer_id,),
-        )
+        cur.execute("SELECT customer_id, name FROM customers WHERE customer_id = %s", (customer_id,))
         row = cur.fetchone()
         if not row:
-            raise HTTPException(404, f"고객을 찾을 수 없다: {customer_id}")
+            raise fail(404, "NOT_FOUND", "고객을 찾을 수 없습니다.")
 
         cur.execute(
-            """SELECT contract_id, product, product_name, status, start_date, monthly_fee
-                 FROM contracts WHERE customer_id = %s ORDER BY contract_id""",
+            """SELECT account_id, product, product_name, account_type, status
+                 FROM accounts WHERE customer_id = %s ORDER BY account_id""",
             (customer_id,),
         )
-        row["contracts"] = cur.fetchall()
+        accounts = cur.fetchall()
 
-    return row
+    return ok(
+        {
+            "customerId": row["customer_id"],
+            "name": row["name"],
+            # account_no 가 아니라 account_id 만 내보낸다 (PII 1급 — 정보보호정책 제3조 제4항)
+            "accounts": [
+                {
+                    "accountId": a["account_id"],
+                    "docCode": a["product"],          # = chunks.product (2단 질의 연결 키)
+                    "productName": a["product_name"],
+                    "accountType": a["account_type"],
+                    "status": a["status"],
+                }
+                for a in accounts
+            ],
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -313,8 +375,24 @@ def create_session(body: SessionCreateRequest):
         if not row:
             raise fail(404, "NOT_FOUND", "고객을 찾을 수 없습니다.")
         # 보유 상품 플래그 — 예시 프롬프트 필터(F-004)의 입력이다. 금액 · 계좌번호는 담지 않는다.
-        # 증분 2 에서 D-07 확정 스키마로 조회를 채운다. 지금은 계약만 맞춘다.
-        holdings = {"deposit": False, "savings": False, "loan": False, "closedOnly": False}
+        # ★ status = '정상' 으로 거른다. C005 는 대출이 해지(완제)이므로 loan = false 여야 하고,
+        #   거르지 않으면 이미 갚은 대출의 중도상환수수료를 안내하는 예시가 뜬다 (D-07 3.5절).
+        cur.execute(
+            """SELECT
+                   bool_or(account_type IN ('입출금','정기예금') AND status = '정상') AS deposit,
+                   bool_or(account_type = '정기적금'            AND status = '정상') AS savings,
+                   bool_or(account_type = '신용대출'            AND status = '정상') AS loan,
+                   count(*) > 0 AND count(*) FILTER (WHERE status = '정상') = 0 AS closed_only
+                 FROM accounts WHERE customer_id = %s""",
+            (customer_id,),
+        )
+        h = cur.fetchone() or {}
+        holdings = {
+            "deposit": bool(h.get("deposit")),
+            "savings": bool(h.get("savings")),
+            "loan": bool(h.get("loan")),
+            "closedOnly": bool(h.get("closed_only")),
+        }
 
     created = session.create(customer_id=row["customer_id"], name=row["name"], holdings=holdings)
 
