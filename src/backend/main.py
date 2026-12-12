@@ -1,35 +1,48 @@
 """
 에이전트 서버 — 진입점.
 
-지금은 기동 확인용 엔드포인트 2개만 있다.
+증분 1 D-06 까지의 엔드포인트가 들어 있다.
 
-    GET /health      서버·DB·LLM provider 상태   (증분 1 에서는 db 가 "DATABASE_URL 미설정" — 정상)
-    GET /customers   시드 고객 목록             <- D-08 DB · 임베딩 연결 뒤에 응답한다 (기대 건수 확인)
+    GET  /health              서버 · DB · LLM provider 상태  (증분 1 에서는 db 가 "DATABASE_URL 미설정" — 정상)
+    GET  /customers           시드 고객 목록        API-006  <- D-08 DB · 임베딩 연결 뒤에 응답한다 (기대 건수 확인)
+    GET  /customers/{id}      고객 1건
+    POST /sessions            세션 생성 · 주체 확립  API-003  <- customerId 를 받는 유일한 지점 (G-A3)
+    GET  /sessions/{id}       대화 복원            API-004  <- 증분 1 은 계약만 (turns 빈 배열) · 증분 2 에 영속화
+    POST /chat                대화 (SSE)           API-002  <- 증분 1 최소판 = 맨 LLM
 
-나머지 엔드포인트(/chat · /search 등)는 D-02 API스펙의 계약대로, 각자의 구현 증분에서 붙인다.
-/chat 은 증분 1 D-06 에서 최소판으로 만들고, 같은 엔드포인트에 기능을 덧붙인다(새로 만들지 않는다):
-    증분 1 D-06  맨 LLM 응답
-    증분 2 D-09  검색 직결 (# D-15에서 걷어낸다 — 임시 직결)
-    증분 3 D-15  그래프 배선
+나머지 엔드포인트(/search · /me/* · /rates · /admin/* 등)는 D-02 API스펙의 계약대로, 각자의 구현 증분에서 붙인다.
+/chat 은 같은 엔드포인트에 기능을 덧붙인다(새로 만들지 않는다):
+    증분 1 D-06  맨 LLM 응답                      meta · delta · done · error
+    증분 2 D-09  검색 직결 (# D-15에서 걷어낸다 — 임시 직결)   + citation
+    증분 3 D-15  그래프 배선                       + value · notice · followups · fallback
 
-/chat 최소판 사양 — "D-06 실행해줘" 또는 "main.py 설명문대로 /chat 최소판 추가해줘" 를 받으면:
-    POST /chat   요청 {message, history}   응답 텍스트 스트리밍 (StreamingResponse)
-    llm.stream() 을 그대로 쓴다.  llm.py 는 수정하지 않는다
-    시스템 프롬프트는 prompts/system.md 를 읽어 넣는다 (파일이 없으면 빈 값)
-    요청 · 응답 형태는 D-02 의 /chat 계약을 따른다
-    RAG · 툴 · 그래프는 넣지 않는다 — D-09 · D-13 · D-15 에서 붙인다
+/chat 최소판의 범위 — 여기서 하지 않는 것을 적어 둔다 (증분을 섞지 않기 위해서다):
+    하는 것     세션에서 주체 확인 · 세션 소유권 검증(404) · 입력 길이 검증 · llm.stream() 스트리밍 · 계측(firstTokenMs · totalMs)
+    안 하는 것  RAG(D-09) · 툴(D-13) · 그래프 · 경로 분류(D-15) · 출구 검사 · 고지 · 출처 · 후속 질문 · 폴백
+                발화 마스킹(F-017 · D-13) · 킬 스위치 안전 폴백(2.2절 · 증분 3) · 호출 빈도 상한(F-032 · 증분 3)
+    ★ 증분 1 의 확인 지점은 "잘 답한다"가 아니라 **환각 재현**이다 — 약관에만 있는 내용을 지어내는 것을 기록한다
 
 실행:
     uvicorn main:app --app-dir src/backend --port 8000
+    ★ SESSION_SECRET 이 비어 있으면 기동을 거부한다 (D-03 4.2절 · session.py)
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import secrets
+import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 try:
     from dotenv import load_dotenv
@@ -39,8 +52,23 @@ except ImportError:  # python-dotenv 가 없어도 동작한다
     pass
 
 import llm  # noqa: E402  (provider 추상화 — 손대지 않는 단일 지점)
+import session  # noqa: E402  (주체는 여기서만 정해진다 — D-03 4.2절 · G-A3)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
+
+# 기준일 — 날짜 계산(경과 기간 · 연체 일수 · 잔여 일수)의 "오늘".
+# 툴이 돌려주지 않으면 LLM 이 지어낸다. 평가는 이 날짜 고정이다.
+AS_OF_DATE = os.getenv("AS_OF_DATE", "2026-12-10")
+
+# 임베딩은 llm.py 가 아니라 rag/embed.py 소관이다(D-03 3.1절) — 전송 판정이 다르다.
+# 증분 1 에는 rag/ 가 없으므로 /health 는 설정값만 비춘다. D-08 이 실연결 확인으로 바꾼다.
+EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
+EMBED_DIM = 1024
+KILLSWITCH_DEFAULT = os.getenv("KILLSWITCH_DEFAULT", "false").strip().lower() == "true"
+
+# 기동 거부는 기능이다 — SESSION_SECRET 이 없으면 여기서 멈춘다 (D-03 4.2절).
+# "미설정이면 아무나 통과"를 만들지 않기 위해 기본값을 두지 않는다.
+session.assert_configured()
 
 app = FastAPI(title="LLM Agent Server", version="0.1.0")
 
@@ -52,6 +80,96 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# 공통 응답 봉투 (D-02 1.2절) — 성공은 data 안에만, 에러는 형태를 하나로 고정한다
+# ---------------------------------------------------------------------------
+KST = timezone(timedelta(hours=9))
+
+#  status -> 에러 코드 기본 매핑 (D-02 2절). 엔드포인트가 코드를 지정하면 그것을 쓴다.
+_ERROR_CODE_BY_STATUS = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+    500: "INTERNAL_ERROR",
+    503: "PROVIDER_UNAVAILABLE",
+}
+
+
+def request_id() -> str:
+    return "req_" + secrets.token_hex(8)
+
+
+def ok(data: dict, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "success",
+            "data": data,
+            "meta": {"requestId": request_id(), "asOfDate": AS_OF_DATE},
+        },
+    )
+
+
+def fail(status: int, code: str, message: str, field: str | None = None) -> HTTPException:
+    """에러는 전부 이 함수로 만든다 — detail 에 스택 · 쿼리 · 경로를 싣지 않는다 (D-02 1.2절)."""
+    return HTTPException(status, {"code": code, "message": message, "field": field})
+
+
+@app.exception_handler(RequestValidationError)
+def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """요청 형식 위반도 같은 봉투로 낸다 (D-02 1.2절).
+
+    ★ FastAPI 기본 422 응답은 {"detail": [...]} 이고, 그 안에 입력값이 그대로 들어간다 —
+      발화 원문 · 식별자가 에러 본문으로 되돌아 나가는 경로다. 필드 이름만 남기고 값은 버린다.
+    """
+    first = (exc.errors() or [{}])[0]
+    location = ".".join(str(part) for part in first.get("loc", ()) if part != "body") or None
+    unparsable = first.get("type") in {"json_invalid", "value_error.jsondecode"}
+    status_code = 400 if unparsable else 422
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "error",
+            "error": {
+                "code": "BAD_REQUEST" if unparsable else "VALIDATION_ERROR",
+                "message": "요청 형식이 올바르지 않습니다." if unparsable else "요청 값이 올바르지 않습니다.",
+                "field": location,
+            },
+            "meta": {"requestId": request_id()},
+        },
+    )
+
+
+@app.exception_handler(HTTPException)
+def http_exception_handler(request: Request, exc: HTTPException):
+    """HTTPException 을 D-02 1.2절 에러 봉투로 바꾼다.
+
+    ★ FastAPI 기본값({"detail": ...})을 그대로 내보내면 화면이 error.code 를 못 읽는다 —
+      프론트의 오류 말풍선 · 다시 시도 · 상담원 연결이 전부 code 로 갈린다(D-05 SSE 수신부).
+    """
+    detail = exc.detail
+    if isinstance(detail, dict):
+        code = detail.get("code") or _ERROR_CODE_BY_STATUS.get(exc.status_code, "INTERNAL_ERROR")
+        message = detail.get("message") or ""
+        field = detail.get("field")
+    else:
+        code = _ERROR_CODE_BY_STATUS.get(exc.status_code, "INTERNAL_ERROR")
+        message = str(detail)
+        field = None
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": "error",
+            "error": {"code": code, "message": message, "field": field},
+            "meta": {"requestId": request_id()},
+        },
+        headers=getattr(exc, "headers", None),
+    )
 
 
 @contextmanager
@@ -84,7 +202,27 @@ def db_cursor():
 # ---------------------------------------------------------------------------
 @app.get("/health")
 def health():
-    status = {"status": "ok", "llm": llm.info(), "db": "unknown"}
+    """D-02 API-001 계약.
+
+    ★ status: "ok" 가 "전부 정상"을 뜻하지 않는다. 증분 1 에서는 DB 미설정도 ok 다.
+      구성 요소별 값을 각각 읽는다 — 루트 한 칸으로 판정하면
+      증분 2 의 연결 실패가 증분 1 의 정상과 구분되지 않는다.
+    ★ 여기서 LLM 을 실제로 호출하지 않는다. 접속 확인은 check_llm.py 가 한다.
+    """
+    status = {
+        "status": "ok",
+        "llm": llm.info(),
+        "embedding": {
+            "provider": "ollama",
+            "model": EMBED_MODEL,
+            "dim": EMBED_DIM,
+            "configured": False,  # D-08 에서 실연결 확인으로 바꾼다
+        },
+        "db": "unknown",
+        "killswitch": KILLSWITCH_DEFAULT,
+        "asOfDate": AS_OF_DATE,
+        "increment": 1,
+    }
 
     if not DATABASE_URL:
         status["db"] = "DATABASE_URL 미설정"
@@ -150,3 +288,214 @@ def get_customer(customer_id: str):
         row["contracts"] = cur.fetchall()
 
     return row
+
+
+# ---------------------------------------------------------------------------
+# POST /sessions — 세션 생성 · 주체 확립 (API-003)
+#
+# ★ customerId 를 받는 유일한 지점이다. 이후 어떤 요청도 주체를 바꾸지 못한다 (D-02 1.1절 금지 1 · G-A3).
+# ★ 증분 1 에 DB 가 없으면 500 INTERNAL_ERROR 다 — 고객 목록을 코드 상수로 대체하지 않는다.
+#   대체하면 D-08 연결의 확인 지점이 사라진다 (D-02 API-006 주석).
+# ---------------------------------------------------------------------------
+class SessionCreateRequest(BaseModel):
+    customerId: str = Field(min_length=2, max_length=20)
+
+
+@app.post("/sessions")
+def create_session(body: SessionCreateRequest):
+    customer_id = body.customerId.strip().upper()
+    if not re.fullmatch(r"C\d{3}", customer_id):
+        raise fail(400, "BAD_REQUEST", "고객 식별자 형식이 올바르지 않습니다.", "customerId")
+
+    with db_cursor() as cur:
+        cur.execute("SELECT customer_id, name FROM customers WHERE customer_id = %s", (customer_id,))
+        row = cur.fetchone()
+        if not row:
+            raise fail(404, "NOT_FOUND", "고객을 찾을 수 없습니다.")
+        # 보유 상품 플래그 — 예시 프롬프트 필터(F-004)의 입력이다. 금액 · 계좌번호는 담지 않는다.
+        # 증분 2 에서 D-07 확정 스키마로 조회를 채운다. 지금은 계약만 맞춘다.
+        holdings = {"deposit": False, "savings": False, "loan": False, "closedOnly": False}
+
+    created = session.create(customer_id=row["customer_id"], name=row["name"], holdings=holdings)
+
+    payload = ok(
+        {
+            "sessionId": created.session_id,
+            # PII 미노출: accountNo · 생년월일 · 연락처 · 이메일 · suitability 를 싣지 않는다 (D-02 1.1절 금지 2)
+            "subject": {"customerId": created.customer_id, "name": created.name},
+            "holdings": created.holdings,
+            "createdAt": created.created_at.isoformat(timespec="seconds"),
+        },
+        status_code=201,
+    )
+    # HttpOnly 쿠키. 브라우저 JS 가 읽지 못한다 — 식별자가 발화로 주입될 경로를 만들지 않는다.
+    # ★ 반환할 응답 객체에 직접 건다. 주입받은 Response 에 걸면 Response 를 직접 반환하는 경로에서 버려진다
+    #   (쿠키가 조용히 사라지고, 다음 요청이 401 로 떨어진다 — "에러 없이 반쪽으로" 동작하는 전형이다).
+    payload.set_cookie(
+        session.COOKIE_NAME,
+        session.cookie_value(created),
+        httponly=True,
+        samesite="lax",
+        path="/",
+        secure=False,  # 로컬 HTTP. 공개 배포(HTTPS)에서는 True — M-04 배포 후 검수 항목
+        max_age=session.TTL_MINUTES * 60,
+    )
+    return payload
+
+
+def require_session(request: Request) -> session.Session:
+    """쿠키 -> 주체. 모든 보호 구간의 단일 진입 지점이다."""
+    try:
+        return session.resolve(request.cookies.get(session.COOKIE_NAME))
+    except session.SessionError as e:
+        raise fail(401, e.code, e.message) from e
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{sessionId} — 대화 복원 (API-004)
+#
+# 증분 1 은 계약만 세운다: turns 는 항상 빈 배열이다 (영속화는 증분 2 · D-07 sessions 테이블).
+# ★ 없는 세션과 타인의 세션을 같은 404 로 끝낸다 — 응답 차이가 존재 여부를 알려 주면 그것이 유출이다.
+# ---------------------------------------------------------------------------
+@app.get("/sessions/{session_id}")
+def get_session(session_id: str, request: Request):
+    current = require_session(request)
+    if session_id != current.session_id:
+        _log_blocked(current.customer_id, "session_restore", session_id)
+        raise fail(404, "NOT_FOUND", "이 대화를 찾을 수 없습니다.")
+    return ok(
+        {
+            "sessionId": current.session_id,
+            "subject": {"customerId": current.customer_id, "name": current.name},
+            "turns": [],  # 증분 1: 서버가 턴을 저장하지 않는다. 비어 있는 것이 정상이다
+            "total": 0,
+            # 저장 · 복원 시 키 집합 불일치를 응답으로 드러낸다. 저장이 없는 증분 1 은 항상 false 다
+            "stateKeyMismatch": False,
+        }
+    )
+
+
+def _log_blocked(customer_id: str, where: str, target: str) -> None:
+    """차단 로그 1건 (D-02 2.1절). 식별자 원문 · 쿼리를 응답에 싣지 않고 서버 로그에만 남긴다.
+
+    증분 3 에 감사 로그(F-023)로 이관한다.
+    """
+    print(f"[blocked] subject={customer_id} where={where} target={target}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# POST /chat — 대화 (API-002) · 증분 1 최소판
+#
+# 계약: meta -> delta* -> done   (실패 시 error). 출처 · 값 · 고지 · 후속 질문 · 폴백은 증분 2 · 3.
+# ---------------------------------------------------------------------------
+SYSTEM_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "system.md"
+
+# 증분 1 한정 — history 는 클라이언트 보관 맥락이다. 증분 2 에서 서버 복원으로 대체하고 무시한다.
+HISTORY_MAX_TURNS = 10
+
+
+class ChatHistoryItem(BaseModel):
+    role: str
+    text: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    sessionId: str
+    clientTurnId: str | None = None
+    history: list[ChatHistoryItem] | None = None
+    # debug 는 관리자 세션에서만 허용한다(증분 3). 고객 세션이 보내면 무시한다 — 경로를 노출하지 않는다.
+    debug: bool | None = None
+
+
+def load_system_prompt() -> str:
+    """prompts/system.md 를 읽는다. 없으면 빈 값이다 — D-14 가 생성한다.
+
+    ★ 빈 값일 때 코드가 프롬프트를 지어내지 않는다. 프롬프트는 D-11 명세의 산출물이고,
+      코드에 문장을 박으면 변경 이력이 두 곳으로 갈린다(CLAUDE.md Version Management).
+    """
+    try:
+        return SYSTEM_PROMPT_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/chat")
+def chat(body: ChatRequest, request: Request):
+    current = require_session(request)
+
+    message = body.message.strip()
+    if not message:
+        raise fail(400, "BAD_REQUEST", "질문을 입력해 주세요.", "message")
+    if len(message) > 2000:
+        raise fail(400, "BAD_REQUEST", "질문은 2000자까지 보낼 수 있습니다.", "message")
+
+    # 소유권 검증 — 주체의 세션이 아니면 404 + 차단 로그 1건 (D-02 2.1절)
+    if body.sessionId != current.session_id:
+        _log_blocked(current.customer_id, "chat", body.sessionId)
+        raise fail(404, "NOT_FOUND", "이 대화를 찾을 수 없습니다.")
+
+    messages: list[dict] = []
+    for item in (body.history or [])[-HISTORY_MAX_TURNS:]:
+        role = "assistant" if item.role == "assistant" else "user"
+        text = (item.text or "").strip()
+        if text:
+            messages.append({"role": role, "content": text})
+    messages.append({"role": "user", "content": message})
+
+    system_prompt = load_system_prompt()
+    turn_id = "trn_" + secrets.token_urlsafe(16)
+    started = time.perf_counter()
+
+    # 첫 조각을 여기서 당겨 본다 — 스트림 시작 전 실패는 HTTP 503 이고, 시작 후 실패는 error 이벤트다
+    # (D-02 API-002 에러 표). 응답을 내보낸 뒤에 503 을 낼 방법은 없으므로 순서가 계약의 일부다.
+    stream = llm.stream(messages, system=system_prompt or None)
+    try:
+        first_piece = next(stream, "")
+    except llm.LLMError as e:
+        print(f"[chat] provider unavailable: {e}", flush=True)
+        raise fail(503, "PROVIDER_UNAVAILABLE", "지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from e
+    first_token_ms = round((time.perf_counter() - started) * 1000)
+
+    def events():
+        # killswitch 는 상태만 알린다. ON 일 때의 안전 폴백(200 + fallback)은 증분 3 D-15 다 —
+        # 증분 1 에 문구를 지어 넣지 않는다(고정 문구는 P-06 8절 T-10 의 산출물이다).
+        yield _sse("meta", {"turnId": turn_id, "sessionId": current.session_id, "killswitch": KILLSWITCH_DEFAULT})
+
+        truncated = False
+        try:
+            if first_piece:
+                # ★ 증분 1 은 제공자 조각을 그대로 흘린다. 출구 검사를 통과한 세그먼트 단위로 끊는 규칙은
+                #   D-12 가 정한다(D-02 미결 A-1). 증분 3 에서 이 지점에 검사가 들어간다.
+                yield _sse("delta", {"text": first_piece})
+            for piece in stream:
+                if piece:
+                    yield _sse("delta", {"text": piece})
+        except llm.LLMError as e:
+            print(f"[chat] stream broken: {e}", flush=True)
+            yield _sse("error", {"code": "PROVIDER_UNAVAILABLE", "message": "답변이 중간에 끊겼습니다. 다시 시도해 주세요."})
+            return  # error 이후에는 done 을 보내지 않는다 (D-02 2.3절)
+
+        yield _sse(
+            "done",
+            {
+                "turnId": turn_id,
+                "firstTokenMs": first_token_ms,
+                "totalMs": round((time.perf_counter() - started) * 1000),
+                "truncated": truncated,
+            },
+        )
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # 프록시 버퍼링이 스트리밍을 통째로 삼키는 것을 막는다
+        },
+    )

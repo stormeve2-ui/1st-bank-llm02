@@ -29,6 +29,10 @@ class LLMError(RuntimeError):
 
 # ---------------------------------------------------------------------------
 # 공개 인터페이스 — 호출부는 아래 두 함수만 쓴다
+#
+# 예외는 LLMError 하나다 (D-03 3.1절). 제공자 SDK 고유 예외는 이 파일 안에서 감싼다 —
+# 호출부가 anthropic.AuthenticationError 를 알아야 하면 추상화가 이미 샌 것이고,
+# D-02 API-002 의 503 PROVIDER_UNAVAILABLE 매핑이 제공자마다 갈린다.
 # ---------------------------------------------------------------------------
 
 def generate(messages: list[dict], system: str | None = None) -> str:
@@ -51,8 +55,42 @@ def stream(messages: list[dict], system: str | None = None) -> Iterator[str]:
 
 
 def info() -> dict:
-    """현재 어느 제공자가 붙어 있는가. /health 에서 노출한다."""
-    return {"provider": PROVIDER, "model": MODEL}
+    """현재 어느 제공자가 붙어 있는가. /health 에서 노출한다.
+
+    configured 는 "호출에 필요한 설정이 갖춰졌는가"일 뿐 "실제로 붙는가"가 아니다.
+    실제 접속은 probe() 가 1회 호출로 확인한다 — 둘을 섞으면 틀린 키로도 /health 가 통과한다.
+    """
+    return {"provider": PROVIDER, "model": MODEL, "configured": _configured()}
+
+
+def _configured() -> bool:
+    if PROVIDER == "anthropic":
+        return bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+    if PROVIDER == "ollama":
+        return bool(OLLAMA_BASE_URL)
+    return False
+
+
+def probe() -> dict:
+    """실제로 1회 호출해 접속을 확인한다. D-04 의 접속 확인 · M-04 배포 후 검수에서 쓴다.
+
+    /health 에 넣지 않는다 — 상태 확인마다 과금되고, 폭주 시 호출을 더 늘린다.
+    """
+    import time
+
+    t0 = time.perf_counter()
+    try:
+        text = generate([{"role": "user", "content": "ping. 한 단어로만 답하라."}])
+    except LLMError as e:
+        return {"ok": False, "error": str(e), **info()}
+    except Exception as e:  # provider SDK 고유 예외를 LLMError 밖으로 내보내지 않는다
+        return {"ok": False, "error": f"{type(e).__name__}: {e}", **info()}
+    return {
+        "ok": True,
+        "elapsedMs": round((time.perf_counter() - t0) * 1000),
+        "sample": text.strip()[:60],
+        **info(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +109,12 @@ def _anthropic_generate(messages: list[dict], system: str | None) -> str:
     kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages}
     if system:
         kwargs["system"] = system
-    resp = _anthropic_client().messages.create(**kwargs)
+    try:
+        resp = _anthropic_client().messages.create(**kwargs)
+    except LLMError:
+        raise
+    except Exception as e:  # SDK 고유 예외를 이 파일 밖으로 내보내지 않는다
+        raise LLMError(f"Anthropic 호출 실패: {type(e).__name__}: {e}") from e
     return "".join(b.text for b in resp.content if b.type == "text")
 
 
@@ -79,8 +122,13 @@ def _anthropic_stream(messages: list[dict], system: str | None) -> Iterator[str]
     kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages}
     if system:
         kwargs["system"] = system
-    with _anthropic_client().messages.stream(**kwargs) as s:
-        yield from s.text_stream
+    try:
+        with _anthropic_client().messages.stream(**kwargs) as s:
+            yield from s.text_stream
+    except LLMError:
+        raise
+    except Exception as e:  # 스트림 도중 끊긴 경우도 같은 예외로 올린다
+        raise LLMError(f"Anthropic 스트리밍 실패: {type(e).__name__}: {e}") from e
 
 
 # ---------------------------------------------------------------------------
