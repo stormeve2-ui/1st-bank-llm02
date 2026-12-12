@@ -1,0 +1,213 @@
+// 대화 타입과 SSE 수신 (D-02 API-002 · 2.3절)
+//
+// 이벤트는 증분마다 늘어난다. 이 파일은 9종 전건을 받아 두고,
+// 아직 서버가 보내지 않는 이벤트는 그냥 오지 않을 뿐이다 — 없는 이벤트를 화면이 지어내지 않는다.
+import type { DocCode } from './banking'
+
+export type Citation = {
+  docCode: string
+  docName: string
+  article: string
+  articleTitle: string
+  effectiveDate: string
+  sourceUrl: string
+}
+export type AgentValue = {
+  label: string
+  value: string
+  unit?: string
+  basis?: string
+  asOf?: string
+  source?: string
+  unavailableReason?: string
+}
+export type Notice = { code: string; text: string; placement?: string }
+export type Fallback = {
+  type: 'search_miss' | 'out_of_scope' | 'refused' | 'killswitch' | 'limit_reached'
+  reason?: string
+  handoff?: boolean
+}
+
+/** 한 턴의 응답. 서버 이벤트만으로 만들어진다 — 클라이언트가 본문을 쓰지 않는다. */
+export type Reply = {
+  text: string
+  citations: Citation[]
+  values: AgentValue[]
+  notices: Notice[]
+  followups: string[]
+  fallback?: Fallback
+  /** 스트림이 끊긴 경우. 화면에 재시도 · 상담원 연결을 낸다 */
+  error?: { code: string; message: string }
+  /** 상담원 이관 접수 등 화면이 만든 기록 (대화 본문이 아니다) */
+  receipt?: string
+  metrics?: { firstTokenMs?: number; totalMs?: number; truncated?: boolean }
+}
+
+export type Turn = { id: number; turnId?: string; question: string; masked: boolean; reply?: Reply }
+export type Session = { id: string; owner: number; time: string; turns: Turn[] }
+
+export const emptyReply = (): Reply => ({ text: '', citations: [], values: [], notices: [], followups: [] })
+
+/** 폴백 · 에러는 경고 말풍선으로 그린다 (P-06 SCR-003 상태별 화면) */
+export const replyTone = (reply: Reply): 'normal' | 'warning' | 'danger' => {
+  if (reply.error) return 'danger'
+  if (!reply.fallback) return 'normal'
+  return reply.fallback.type === 'refused' || reply.fallback.type === 'killswitch' ? 'danger' : 'warning'
+}
+
+/** 출처 칩의 표시 이름. 서버가 `docName` 을 주므로 코드 테이블을 추측하지 않는다 */
+export const citationLabel = (citation: Citation) =>
+  `[${citation.docName} ${citation.article}]`
+
+/** 패널 내장 약관 뷰(SCR-004 픽스처)로 열 수 있는 문서인지. 아니면 `sourceUrl` 로 보낸다 */
+export const localDocOf = (docCode: string): DocCode | null =>
+  /DEPOSIT|예금/i.test(docCode) ? 'deposit' : /LOAN|대출/i.test(docCode) ? 'loan' : null
+
+export type ApiError = { code: string; message: string }
+
+export class ChatStreamError extends Error {
+  code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+const errorText: Record<string, string> = {
+  UNAUTHORIZED: '상담 세션이 만료되었습니다. 고객을 다시 선택해 주세요.',
+  NOT_FOUND: '이 대화를 찾을 수 없습니다. 새 대화로 다시 물어봐 주세요.',
+  BAD_REQUEST: '질문을 보내지 못했습니다. 입력 길이를 확인해 주세요.',
+  RATE_LIMITED: '요청이 많아 잠시 뒤에 다시 시도해 주세요.',
+  PROVIDER_UNAVAILABLE: '지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.',
+  SERVER_UNREACHABLE: 'AI 상담 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+}
+export const messageOf = (code: string, fallback?: string) =>
+  errorText[code] ?? fallback ?? '답변을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'
+
+type Handlers = {
+  onMeta?: (data: { turnId?: string; sessionId?: string; killswitch?: boolean }) => void
+  onDelta: (text: string) => void
+  onCitation?: (citation: Citation) => void
+  onValue?: (value: AgentValue) => void
+  onNotice?: (notice: Notice) => void
+  onFollowups?: (items: string[]) => void
+  onFallback?: (fallback: Fallback) => void
+  onDone?: (data: { firstTokenMs?: number; totalMs?: number; truncated?: boolean }) => void
+}
+
+/**
+ * `POST /api/chat` 의 SSE 를 읽는다. 화면 코드는 `/api/*` 상대경로만 안다 (D-03 3절).
+ * 서버가 준 것만 전달한다 — 응답을 보정하거나 비어 있을 때 채우지 않는다.
+ */
+export async function streamChat(
+  body: { message: string; sessionId: string; clientTurnId?: string; history?: { role: string; text: string }[] },
+  handlers: Handlers,
+  signal?: AbortSignal,
+) {
+  let response: Response
+  try {
+    response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (cause) {
+    if (signal?.aborted) throw cause
+    throw new ChatStreamError('SERVER_UNREACHABLE', messageOf('SERVER_UNREACHABLE'))
+  }
+
+  if (!response.ok || !response.body) {
+    let payload: { error?: ApiError } | null = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    const code = payload?.error?.code ?? `HTTP_${response.status}`
+    throw new ChatStreamError(code, messageOf(code, payload?.error?.message))
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const dispatch = (event: string, raw: string) => {
+    let data: unknown
+    try {
+      data = raw ? JSON.parse(raw) : {}
+    } catch {
+      return
+    }
+    const payload = data as Record<string, never>
+    switch (event) {
+      case 'meta':
+        handlers.onMeta?.(payload)
+        break
+      case 'delta':
+        if (typeof payload.text === 'string') handlers.onDelta(payload.text)
+        break
+      case 'citation':
+        handlers.onCitation?.(payload as unknown as Citation)
+        break
+      case 'value':
+        handlers.onValue?.(payload as unknown as AgentValue)
+        break
+      case 'notice':
+        handlers.onNotice?.(payload as unknown as Notice)
+        break
+      case 'followups':
+        handlers.onFollowups?.(Array.isArray(payload.items) ? payload.items : [])
+        break
+      case 'fallback':
+        handlers.onFallback?.(payload as unknown as Fallback)
+        break
+      case 'error': {
+        const code = (payload.code as unknown as string) ?? 'INTERNAL_ERROR'
+        throw new ChatStreamError(code, messageOf(code, payload.message as unknown as string))
+      }
+      case 'done':
+        handlers.onDone?.(payload)
+        break
+    }
+  }
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary !== -1) {
+      const block = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      let event = 'message'
+      const lines: string[] = []
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) lines.push(line.slice(5).replace(/^ /, ''))
+      }
+      dispatch(event, lines.join('\n'))
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+}
+
+/** API-003 세션 생성 · 주체 확립. 주체는 이 호출에서만 정해진다 (G-A3) */
+export async function createSession(customerId: string) {
+  let response: Response
+  try {
+    response = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId }),
+    })
+  } catch {
+    throw new ChatStreamError('SERVER_UNREACHABLE', messageOf('SERVER_UNREACHABLE'))
+  }
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) {
+    const code = payload?.error?.code ?? `HTTP_${response.status}`
+    throw new ChatStreamError(code, messageOf(code, payload?.error?.message))
+  }
+  return payload?.data as { sessionId: string; subject: { customerId: string; name: string } }
+}

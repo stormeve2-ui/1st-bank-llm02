@@ -1,0 +1,10 @@
+{
+  "description": "Transforms documents into polished high-fidelity designs and interactive prototypes, helping teams visualize and validate ideas.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
