@@ -9,14 +9,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleAlert,
-  FileText, Headset, Info, Landmark, List, LockKeyhole, MessageCircle, Plus, Shield, Square,
+  FileText, Headset, Info, Landmark, List, ListChecks, LockKeyhole, MessageCircle, Plus, Shield, Square,
   ThumbsDown, ThumbsUp, X,
 } from 'lucide-react'
 import { findArticle, maskInput, pausedText, questions, terms } from '@/lib/banking'
 import {
-  ChatStreamError, citationLabel, emptyReply, localDocOf, messageOf, replyTone, streamChat,
-  type Citation, type Reply, type Session, type Turn,
+  ChatStreamError, citationLabel, emptyReply, fetchSource, joOf, messageOf, replyTone, streamChat,
+  type Citation, type Reply, type Session, type SourceDoc, type Turn,
 } from '@/lib/chat'
+import { sampleQuestions } from '@/lib/evalQuestions'
 import { ReplyText } from '@/components/chat/ReplyText'
 import { Button, DemoBadge, Heading, Textarea, type Navigate } from '@/components/ui'
 
@@ -29,8 +30,6 @@ type Props = {
   /** 활성 세션이 없을 때 서버에 세션을 만든다 (API-003). 주체는 여기서만 정해진다 — G-A3 */
   ensureSession: () => Promise<string>
 }
-
-const articleNumberOf = (article: string) => Number(article.replace(/[^\d]/g, ''))
 
 export default function Assistant({
   open, view, sourceKey, sessionId, customer, paused, sessions, setSessions,
@@ -48,6 +47,14 @@ export default function Assistant({
   const [receipt, setReceipt] = useState('')
   const [newResponse, setNewResponse] = useState(false)
   const [overlay, setOverlay] = useState(false)
+  // 질문샘플모음 — 입력창 왼쪽 단추 · 위로 펼쳐지는 플로팅 목록 (rag/evalset.py 질의 10건)
+  const [samplesOpen, setSamplesOpen] = useState(false)
+  const samplesRef = useRef<HTMLDivElement>(null)
+  // 출처 원문 팝업 — 상담창 위에 띄운다. 대화 화면을 바꾸지 않는다 (스크롤 · 입력 중 내용 유지)
+  const [popup, setPopup] = useState<{ citation: Citation; doc?: SourceDoc; error?: string }>()
+  const popupRef = useRef<HTMLDivElement>(null)
+  const popupAbort = useRef<AbortController | null>(null)
+  const popupOpener = useRef<HTMLElement | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const shell = useRef<HTMLElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
@@ -115,7 +122,20 @@ export default function Assistant({
     else if (phase === 'idle' && turns.length) setNewResponse(true)
   }, [turns.length, turns.at(-1)?.reply, phase, stream, open, view])
 
-  useEffect(() => () => abort.current?.abort(), [])
+  useEffect(() => () => { abort.current?.abort(); popupAbort.current?.abort() }, [])
+
+  // 질문샘플모음 바깥을 누르면 닫는다
+  useEffect(() => {
+    if (!samplesOpen) return
+    const outside = (event: PointerEvent) => {
+      if (!samplesRef.current?.contains(event.target as Node)) setSamplesOpen(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    return () => document.removeEventListener('pointerdown', outside)
+  }, [samplesOpen])
+
+  // 팝업이 열리면 포커스를 팝업으로 옮긴다 (키보드 · 스크린리더)
+  useEffect(() => { if (popup) popupRef.current?.focus({ preventScroll: true }) }, [popup?.citation])
 
   function fill(text: string) {
     setDraft(text)
@@ -263,15 +283,27 @@ export default function Assistant({
     setReceipt(number)
   }
 
+  // "원문 전체 보기" — 상담창 위 팝업으로 서버 원문(API-009)을 연다.
+  // ★ 화면 전환(패널 source 뷰 · 새 탭)을 하지 않는다. 화면 픽스처 문장을 원문으로 쓰지 않는다 —
+  //   근거로 쓴 조각과 같은 DB 행이어야 "근거 확인"이 된다 (REG-022 · F-010)
   function openCitation(citation: Citation) {
-    const local = localDocOf(citation.docCode)
-    const number = articleNumberOf(citation.article)
-    if (local && findArticle(local, number)) {
-      setHighlight(undefined)
-      viewChange('source', `${local}/${number}`)
-    } else if (citation.sourceUrl) {
-      window.open(citation.sourceUrl, '_blank', 'noopener')
-    }
+    popupOpener.current = document.activeElement as HTMLElement | null
+    popupAbort.current?.abort()
+    const controller = new AbortController()
+    popupAbort.current = controller
+    setPopup({ citation })
+    fetchSource(citation.docCode, joOf(citation.article), controller.signal)
+      .then((doc) => { if (!controller.signal.aborted) setPopup({ citation, doc }) })
+      .catch((cause) => {
+        if (controller.signal.aborted) return
+        setPopup({ citation, error: cause instanceof ChatStreamError ? cause.message : messageOf('INTERNAL_ERROR') })
+      })
+  }
+
+  function closePopup() {
+    popupAbort.current?.abort()
+    setPopup(undefined)
+    requestAnimationFrame(() => popupOpener.current?.focus({ preventScroll: true }))
   }
 
   const returnToChat = () => viewChange('chat')
@@ -329,14 +361,11 @@ export default function Assistant({
                     {reply.values.filter((value) => value.unavailableReason).map((value) => <p className="reply-disclosure" key={value.label}><CircleAlert size={14} />{value.label}: {value.unavailableReason}</p>)}
                     {reply.citations.map((citation) => {
                       const key = `${turn.id}:${citation.docCode}:${citation.article}`
-                      const local = localDocOf(citation.docCode)
-                      const number = articleNumberOf(citation.article)
-                      const line = local ? findArticle(local, number)?.lines[0] : undefined
+                      // 미리보기에 화면 픽스처 문장을 쓰지 않는다 — 근거(DB)와 다른 글이 출처처럼 보인다. 원문은 팝업(API-009)
                       return <div key={key}>
                         <Button className="chip source-chip" aria-expanded={quote === key} onClick={() => setQuote(quote === key ? undefined : key)}><FileText size={15} />{citationLabel(citation)}<ChevronDown size={14} /></Button>
                         {quote === key && <div className="source-peek">
-                          <small>{citation.docName}{citation.effectiveDate ? ` · 시행일 ${citation.effectiveDate}` : ''}</small>
-                          {line && <p>{line}</p>}
+                          <small>{citation.docName}{citation.articleTitle ? ` · ${citation.articleTitle}` : ''}{citation.effectiveDate ? ` · 시행일 ${citation.effectiveDate}` : ''}</small>
                           <Button className="text-link" onClick={() => openCitation(citation)}>원문 전체 보기 <ArrowRight size={15} /></Button>
                         </div>}
                       </div>
@@ -363,7 +392,7 @@ export default function Assistant({
                 </>}
               </>
             })() : activeJob && job.current?.turn === turn.id && <div className="answer pending">
-              {phase === 'streaming' ? <p aria-hidden="true">{stream}<span className="cursor" /></p> : <div className="typing"><span className="dots" aria-hidden="true">•••</span>{phase === 'checking' ? '질문 확인 중' : '조회 중'}</div>}
+              {phase === 'streaming' ? <p aria-hidden="true">{stream}<span className="cursor" /></p> : <div className="typing"><span className="dots" aria-hidden="true"><i /><i /><i /></span><span className="typing-label">{phase === 'checking' ? '질문 확인 중' : '조회 중'}</span></div>}
             </div>}
           </div>)}
         </div>}
@@ -407,6 +436,19 @@ export default function Assistant({
     {newResponse && view === 'chat' && <Button className="jump-response" variant="outline" onClick={() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; setNewResponse(false) }}>새 응답 보기 <ChevronDown size={16} /></Button>}
     <div className="assistant-bottom">
       {view === 'chat' && <form className="composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
+        <div className="samples" ref={samplesRef} onKeyDown={(event) => {
+          // 패널 전체 닫기(Escape)보다 먼저 목록만 닫는다
+          if (event.key === 'Escape' && samplesOpen) { event.preventDefault(); event.stopPropagation(); setSamplesOpen(false) }
+        }}>
+          <Button className="samples-toggle" variant="outline" aria-label="질문샘플모음" title="질문샘플모음" aria-haspopup="true" aria-expanded={samplesOpen}
+            disabled={busy || paused} onClick={() => setSamplesOpen(!samplesOpen)}><ListChecks size={17} /><span>질문샘플<br />모음</span></Button>
+          {samplesOpen && <div className="samples-menu" role="menu" aria-label="질문샘플모음">
+            <p className="samples-head">질문샘플모음 <small>검색 적중률 측정 질의 {sampleQuestions.length}건</small></p>
+            {sampleQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); fill(item.query) }}>
+              <small>{item.id} · {item.doc} {item.article}</small><span>{item.query}</span>
+            </Button>)}
+          </div>}
+        </div>
         <Textarea ref={composer} aria-label="질문 입력" placeholder={paused ? '지금은 입력할 수 없습니다' : busy ? '답변을 준비하고 있습니다' : '질문을 입력하세요'} value={draft} rows={Math.min(5, draft.split('\n').length)} maxLength={2000} disabled={busy || paused} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
         }} />
@@ -415,5 +457,32 @@ export default function Assistant({
       </form>}
       <p className="ai-footnote">AI 답변은 참고용입니다. 금액 · 금리는 약관 원문과 상담원을 통해 확인하세요.</p>
     </div>
+    {popup && <div className="source-modal" onClick={(event) => { if (event.target === event.currentTarget) closePopup() }}>
+      <div ref={popupRef} className="source-dialog" role="dialog" aria-modal="true" aria-labelledby="source-dialog-title" tabIndex={-1}
+        onKeyDown={(event) => {
+          // 패널 전체 닫기(Escape)보다 먼저 팝업만 닫는다 — 문서 리스너는 defaultPrevented 를 건너뛴다
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup() }
+        }}>
+        <div className="source-dialog-head">
+          <div>
+            <small>{popup.citation.docName}{(popup.doc?.effectiveDate || popup.citation.effectiveDate) ? ` · 시행일 ${popup.doc?.effectiveDate || popup.citation.effectiveDate}` : ''}</small>
+            <Heading as="h3" id="source-dialog-title">{joOf(popup.citation.article)}{popup.doc?.articleTitle ? ` (${popup.doc.articleTitle})` : popup.citation.articleTitle ? ` (${popup.citation.articleTitle})` : ''}</Heading>
+          </div>
+          <Button aria-label="원문 닫기" onClick={closePopup}><X size={20} /></Button>
+        </div>
+        <div className="source-dialog-body">
+          {popup.error ? <p className="empty">{popup.error}</p>
+            : !popup.doc ? <p className="empty">원문을 불러오는 중입니다.</p>
+            : <div className="source-text">
+              {popup.doc.clauses.map((clause) => <p key={clause.article} className={clause.article === popup.citation.article ? 'quoted' : undefined}
+                aria-current={clause.article === popup.citation.article || undefined}>{clause.content}</p>)}
+            </div>}
+        </div>
+        <div className="source-dialog-foot">
+          <small>강조된 항이 답변에 인용된 부분입니다. 교육용 약관 예시로 실제 금융기관의 약관이 아닙니다.</small>
+          <Button variant="outline" onClick={closePopup}>대화로 돌아가기</Button>
+        </div>
+      </div>
+    </div>}
   </aside>
 }

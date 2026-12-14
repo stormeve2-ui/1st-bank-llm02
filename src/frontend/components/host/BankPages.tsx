@@ -86,7 +86,7 @@ export function CustomerSelect({ customer, choose, go }: {
 function DepositTable({ sort = 'term', selected, change }: { sort?: string; selected?: number; change?: (index: number) => void }) {
   const data = depositRates.map((item, i) => ({ ...item, i }))
   data.sort((a, b) => sort === 'rate' ? b.rate - a.rate : sort === 'name' ? a.name.localeCompare(b.name, 'ko') : a.term - b.term)
-  return <Table headers={[...(change ? ['선택'] : []), '상품명', '계약기간', '고시 금리 (연)', '직전 대비 (%p)']} rows={data.map((item) => [
+  return <Table align={change ? ['center'] : undefined} headers={[...(change ? ['선택'] : []), '상품명', '계약기간', '고시 금리 (연)', '직전 대비 (%p)']} rows={data.map((item) => [
     ...(change ? [<Input aria-label={`${item.name} ${item.term || ''}개월 선택`} type="radio" name="rate" onChange={() => change(item.i)} checked={selected === item.i} />] : []),
     `퍼스트뱅크 ${item.name}`, item.term ? `${item.term}개월` : '—', <span className="number-date"><b>{item.rate.toFixed(2)}%</b><small> ({depositTime})</small></span>, item.change,
   ])} />
@@ -180,7 +180,7 @@ function Personal({ path, go, customer }: Pick<Props, 'path' | 'go' | 'customer'
     <p className="context-note">{customers[customer].name}님의 보유 상품 · {asOf} 기준 · 모의</p>
     <Table headers={['상품명', '유형', '잔액', '적용 이율 (연)', '만기일']} rows={filtered.map(([name, type, amount, rate, maturity]) => [
       <NavLink className="text-link" to={loanOnly ? '/loan/transactions' : '/inquiry/transactions'} go={go}>퍼스트뱅크 {name}<ChevronRight size={15} /></NavLink>,
-      type, won(amount), `${rate}% ${type === '신용대출' || type === '입출금' ? '(적용)' : '(약정)'}`, maturity || '—',
+      type, won(amount), <span className="number-date"><b>{rate}%</b><small> ({type === '신용대출' || type === '입출금' ? '적용' : '약정'})</small></span>, maturity || '—',
     ])} />
     {path === '/loan/rates' && <><p className="context-note">{customer === 0 ? '적용 기준금리 3.12% + 가산 2.40%p − 우대 0.30%p = 5.22%. 변동일 직전 영업일의 공시값으로 다음 금리가 정해집니다.' : '변동 기준금리 구성 내역이 없습니다.'}</p><CofixTable /><Disclosure /></>}
   </>

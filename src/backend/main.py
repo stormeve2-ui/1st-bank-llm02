@@ -22,6 +22,12 @@
                 발화 마스킹(F-017 · D-13) · 킬 스위치 안전 폴백(2.2절 · 증분 3) · 호출 빈도 상한(F-032 · 증분 3)
     ★ 증분 1 의 확인 지점은 "잘 답한다"가 아니라 **환각 재현**이다 — 약관에만 있는 내용을 지어내는 것을 기록한다
 
+/chat 증분 2 (D-09 · 임시 직결 — D-15 그래프 배선에서 걷어낸다):
+    매 턴 질문으로 약관을 검색(rag.search · 벡터 단독 · 상위 5)하고, 결과를 prompts/context_tmpl.md 에 채워
+    **system 에 덧붙여** 질문과 같은 요청으로 보낸다. 코드는 프롬프트 문장을 짓지 않는다(템플릿이 D-11 산출물).
+    스트림이 끝나면 **본문이 인용한 조각만** citation 이벤트로 낸다(cited_hits — 검색 5건 전부가 아니다).
+    아직 안 하는 것: 경로 분류(모든 질문을 검색한다) · API-009 /sources(칩은 패널 내장 약관 뷰로 연다)
+
 실행:
     uvicorn main:app --app-dir src/backend --port 8000
     ★ SESSION_SECRET 이 비어 있으면 기동을 거부한다 (D-03 4.2절 · session.py)
@@ -37,6 +43,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -353,6 +360,59 @@ def get_customer(customer_id: str):
 
 
 # ---------------------------------------------------------------------------
+# GET /sources/{docCode}/{articleNo} — 출처 원문 열람 (API-009 · 증분 2)
+#
+# ★ 인증 없음 — 공시 약관이고 개인 데이터가 없다 (D-02 API-009 · SCR-004).
+# ★ 답변 근거와 **같은 행**(chunks · clause)을 낸다. 화면 픽스처 문장을 원문으로 보여 주면
+#   근거와 원문이 서로 다른 글이 된다(REG-022 근거 확인 가능).
+# articleNo 는 조("제12조") 또는 항("제12조 제1항"). 조로 부르면 그 조의 항 전부를 순서대로 낸다.
+#   `clauses[]` 는 D-02 계약 밖 확장 — 팝업이 인용된 항을 강조하는 데 쓴다. `content` 는 계약대로 전문이다.
+# 인용은 있는데 404 가 나오면 출처 귀속 오류다(F-010) — 서버 로그에 남긴다.
+# ---------------------------------------------------------------------------
+_CLAUSE_HEADER = re.compile(r"^[^\n]* > [^\n]*\n")  # clause 조각 첫 줄 머리말 "{관} > {article} ({제목})"
+
+
+@app.get("/sources/{doc_code}/{article_no:path}")
+def get_source(doc_code: str, article_no: str):
+    article_no = re.sub(r"\s+", " ", article_no).strip()
+    if not re.fullmatch(r"FB-[A-Z]+-\d{4}", doc_code) or not re.fullmatch(r"제\d+조(의\d+)?( 제\d+항)?", article_no):
+        raise fail(400, "BAD_REQUEST", "문서 코드 또는 조항 번호 형식이 올바르지 않습니다.")
+
+    with db_cursor() as cur:
+        cur.execute(
+            """SELECT doc_id, article, article_title, content, effective_date
+                 FROM chunks
+                WHERE strategy = 'clause' AND product = %s
+                  AND (article = %s OR article LIKE %s)
+                ORDER BY chunk_id""",
+            (doc_code, article_no, article_no + " %"),
+        )
+        rows = cur.fetchall()
+
+    if not rows:
+        print(f"[sources] not found doc={doc_code} article={article_no}", flush=True)
+        raise fail(404, "NOT_FOUND", "해당 조항을 찾을 수 없습니다.")
+
+    clauses = [
+        {"article": r["article"], "articleTitle": r["article_title"] or "", "content": _CLAUSE_HEADER.sub("", r["content"], count=1).strip()}
+        for r in rows
+    ]
+    first = rows[0]
+    return ok(
+        {
+            "docCode": doc_code,
+            "docName": doc_name_of(first["doc_id"]),
+            "article": article_no,
+            "articleTitle": next((c["articleTitle"] for c in clauses if c["articleTitle"]), ""),
+            "effectiveDate": first["effective_date"].isoformat() if first["effective_date"] else "",
+            "content": "\n".join(c["content"] for c in clauses),
+            "isLatest": True,  # 판 관리 없음 — 적재된 약관이 한 판뿐이다(D-08 6절 원문 개정 시 재적재)
+            "clauses": clauses,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
 # POST /sessions — 세션 생성 · 주체 확립 (API-003)
 #
 # ★ customerId 를 받는 유일한 지점이다. 이후 어떤 요청도 주체를 바꾸지 못한다 (D-02 1.1절 금지 1 · G-A3).
@@ -498,6 +558,111 @@ def load_system_prompt() -> str:
         return ""
 
 
+# ---------------------------------------------------------------------------
+# 증분 2 D-09 — 검색 직결 (# D-15에서 걷어낸다 — 임시 직결)
+# ---------------------------------------------------------------------------
+CONTEXT_TMPL_PATH = Path(__file__).resolve().parents[2] / "prompts" / "context_tmpl.md"
+
+RAG_TOP_K = 5
+# 키워드 축 가중치 0 = 벡터 단독(융합 순서 = 벡터 순서 — search.self_check 140 / 140).
+# ★ D-08 5.1.3절: 하이브리드(근거 R@1 0.60)를 벡터 단독(0.80)보다 낮은 채로 /chat 에 연결하지 않는다.
+#   리랭킹은 .env RAG_RERANK=off (5.1 표 아래 결정). 구성 선택은 D-08 5.1.4절 결정 필요 2 — 바꾸면 여기 한 곳.
+RAG_W_KW = 0.0
+
+# 템플릿에서 결과 1건마다 반복하는 줄 — D-11 5절
+_CONTEXT_ROW_PREFIX = "({순위})"
+_CONTEXT_SLOT = re.compile(r"\{(순위|product|article|article_title|content)\}")
+
+
+class RetrievalError(Exception):
+    """검색 단계 실패(DB · 임베딩). 스트림 시작 전이므로 HTTP 오류로 끝난다."""
+
+
+def retrieve(message: str) -> list:
+    """질문 -> 약관 조각 상위 RAG_TOP_K (rag.search.Hit). check_chat.py 가 가짜로 바꿔 끼운다."""
+    if not DATABASE_URL:
+        raise RetrievalError("DATABASE_URL 미설정")
+    try:
+        import psycopg
+
+        from rag.search import search
+
+        # search 는 튜플 행을 읽는다 — db_cursor()(dict_row)를 쓰지 않는다
+        with psycopg.connect(DATABASE_URL) as conn:
+            return search(conn, message, limit=RAG_TOP_K, w_kw=RAG_W_KW)
+    except Exception as e:  # 임베딩 · DB 어느 쪽이든 "근거를 못 가져왔다"로 묶는다
+        raise RetrievalError(f"{type(e).__name__}: {e}") from e
+
+
+def build_context(hits: list) -> str:
+    """검색 결과를 prompts/context_tmpl.md 에 채운다. 결과가 0건이면 빈 값(템플릿을 쓰지 않는다 — D-11 5절).
+
+    ★ 자리표시자는 한 번에(정규식 1회) 바꾼다. 하나씩 replace 하면 약관 본문에 `{article}` 같은 글자가
+      있을 때 두 번 치환된다.
+    ★ 템플릿이 없으면 예외다. 조용히 맨 질문만 보내면 증분 1 로 되돌아간 채 "에러 없이" 답한다.
+    """
+    if not hits:
+        return ""
+    template = CONTEXT_TMPL_PATH.read_text(encoding="utf-8").strip()
+    out: list[str] = []
+    for line in template.splitlines():
+        if not line.startswith(_CONTEXT_ROW_PREFIX):
+            out.append(line)
+            continue
+        for rank, h in enumerate(hits, 1):
+            values = {
+                "순위": str(rank),
+                "product": h.product or "",
+                "article": h.article or "",
+                "article_title": h.article_title or "",  # 약관별 1행 NULL (D-11 5절)
+                "content": h.content or "",
+            }
+            out.append(_CONTEXT_SLOT.sub(lambda m: values[m.group(1)], line))
+    return "\n".join(out)
+
+
+def doc_name_of(doc_id: str) -> str:
+    """`chunks.doc_id`(원문 파일명 `약관_예금거래`) -> 표시 문서명 `예금거래약관`.
+    문서명 테이블이 없어 파일명 규칙에서 만든다 — 규칙 밖 이름은 그대로 낸다(지어내지 않는다)."""
+    return doc_id[len("약관_"):] + "약관" if doc_id.startswith("약관_") else doc_id
+
+
+def cited_hits(answer: str, hits: list) -> list:
+    """답변 본문이 **실제로 인용한** 조각만 고른다 (D-02 F-010 · 출처 귀속).
+
+    인용 판정 — 둘 중 하나:
+      ① `{product} {article}` 가 본문에 있다 (템플릿의 인용 형식)
+      ② `{article}` 만 있고, 검색 결과 중 **다른 약관에 같은 조항 번호가 없다**
+         — 예금 제9조와 대출 제9조가 함께 검색됐으면 "제9조" 만으로는 고르지 않는다
+    ★ 검색 결과 전부를 출처로 내지 않는다. 답과 무관한 조항이 출처 칩으로 붙으면 그것이 출처 귀속 오류다.
+    """
+    text = re.sub(r"\s+", " ", answer or "")
+    chosen, seen = [], set()
+    for h in hits:
+        if not h.article or (h.product, h.article) in seen:
+            continue
+        full = f"{h.product} {h.article}" in text
+        ambiguous = any(o.article == h.article and o.product != h.product for o in hits)
+        bare = not ambiguous and re.search(re.escape(h.article) + r"(?!\d)", text) is not None
+        if full or bare:
+            chosen.append(h)
+            seen.add((h.product, h.article))
+    return chosen
+
+
+def citation_of(h) -> dict:
+    """D-02 2.3절 `citation` 이벤트 한 건. sourceUrl 은 조 단위(SCR-004 · API-009 경로)."""
+    jo = re.match(r"제\d+조(?:의\d+)?", h.article or "")
+    return {
+        "docCode": h.product,
+        "docName": doc_name_of(h.doc_id),
+        "article": h.article,
+        "articleTitle": h.article_title or "",
+        "effectiveDate": h.effective_date or "",
+        "sourceUrl": f"/source/{h.product}/{quote(jo.group(0) if jo else h.article)}",
+    }
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -525,9 +690,28 @@ def chat(body: ChatRequest, request: Request):
             messages.append({"role": role, "content": text})
     messages.append({"role": "user", "content": message})
 
-    system_prompt = load_system_prompt()
     turn_id = "trn_" + secrets.token_urlsafe(16)
     started = time.perf_counter()
+
+    # 증분 2 D-09 — 검색 → 템플릿 → system 에 덧붙인다 (# D-15에서 걷어낸다 — 임시 직결)
+    try:
+        hits = retrieve(message)
+        context = build_context(hits)
+    except RetrievalError as e:
+        print(f"[chat] retrieval failed: {e}", flush=True)
+        raise fail(503, "PROVIDER_UNAVAILABLE", "지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from e
+    except OSError as e:
+        print(f"[chat] context template unreadable: {e}", flush=True)
+        raise fail(500, "INTERNAL_ERROR", "답변을 준비하지 못했습니다.") from e
+    rag_ms = round((time.perf_counter() - started) * 1000)
+    # 질문 원문은 남기지 않는다 — 어떤 조각이 들어갔는지만 (발화 마스킹은 D-13 전)
+    print(
+        f"[chat] rag hits={len(hits)} ms={rag_ms} top="
+        + " | ".join(f"{h.product} {h.article}" for h in hits),
+        flush=True,
+    )
+
+    system_prompt = "\n\n".join(part for part in (load_system_prompt(), context) if part)
 
     # 첫 조각을 여기서 당겨 본다 — 스트림 시작 전 실패는 HTTP 503 이고, 시작 후 실패는 error 이벤트다
     # (D-02 API-002 에러 표). 응답을 내보낸 뒤에 503 을 낼 방법은 없으므로 순서가 계약의 일부다.
@@ -545,18 +729,31 @@ def chat(body: ChatRequest, request: Request):
         yield _sse("meta", {"turnId": turn_id, "sessionId": current.session_id, "killswitch": KILLSWITCH_DEFAULT})
 
         truncated = False
+        answer: list[str] = []
         try:
             if first_piece:
                 # ★ 증분 1 은 제공자 조각을 그대로 흘린다. 출구 검사를 통과한 세그먼트 단위로 끊는 규칙은
                 #   D-12 가 정한다(D-02 미결 A-1). 증분 3 에서 이 지점에 검사가 들어간다.
+                answer.append(first_piece)
                 yield _sse("delta", {"text": first_piece})
             for piece in stream:
                 if piece:
+                    answer.append(piece)
                     yield _sse("delta", {"text": piece})
         except llm.LLMError as e:
             print(f"[chat] stream broken: {e}", flush=True)
             yield _sse("error", {"code": "PROVIDER_UNAVAILABLE", "message": "답변이 중간에 끊겼습니다. 다시 시도해 주세요."})
             return  # error 이후에는 done 을 보내지 않는다 (D-02 2.3절)
+
+        # 증분 2 D-09 — 본문이 인용한 조각만 출처로 낸다 (D-02 2.3절 순서: delta 다음 · done 앞)
+        cited = cited_hits("".join(answer), hits)
+        print(
+            f"[chat] citations={len(cited)} / hits={len(hits)} "
+            + " | ".join(f"{h.product} {h.article}" for h in cited),
+            flush=True,
+        )
+        for h in cited:
+            yield _sse("citation", citation_of(h))
 
         yield _sse(
             "done",

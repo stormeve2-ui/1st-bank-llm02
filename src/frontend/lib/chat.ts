@@ -211,3 +211,35 @@ export async function createSession(customerId: string) {
   }
   return payload?.data as { sessionId: string; subject: { customerId: string; name: string } }
 }
+
+/** API-009 출처 원문. `clauses[]` 는 조 단위 조회 시 항 목록 — 인용된 항을 강조하는 데 쓴다 */
+export type SourceDoc = {
+  docCode: string
+  docName: string
+  article: string
+  articleTitle: string
+  effectiveDate: string
+  content: string
+  isLatest: boolean
+  clauses: { article: string; articleTitle: string; content: string }[]
+}
+
+/** 인용 조항(`제12조 제1항`)의 조(`제12조`) 부분 — 팝업은 조 전체를 보여 주고 인용된 항을 강조한다 */
+export const joOf = (article: string) => article.match(/제\d+조(?:의\d+)?/)?.[0] ?? article
+
+/** API-009 `GET /sources/{docCode}/{articleNo}` — 답변 근거와 같은 행(서버 DB)을 읽는다. 화면 픽스처를 쓰지 않는다 */
+export async function fetchSource(docCode: string, articleNo: string, signal?: AbortSignal) {
+  let response: Response
+  try {
+    response = await fetch(`/api/sources/${encodeURIComponent(docCode)}/${encodeURIComponent(articleNo)}`, { signal })
+  } catch (cause) {
+    if (signal?.aborted) throw cause
+    throw new ChatStreamError('SERVER_UNREACHABLE', messageOf('SERVER_UNREACHABLE'))
+  }
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) {
+    const code = payload?.error?.code ?? `HTTP_${response.status}`
+    throw new ChatStreamError(code, code === 'NOT_FOUND' ? '해당 조항을 찾을 수 없습니다.' : messageOf(code, payload?.error?.message))
+  }
+  return payload?.data as SourceDoc
+}

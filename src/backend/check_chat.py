@@ -58,6 +58,25 @@ import session
 
 client = TestClient(main.app)
 
+# 증분 2 D-09 — /chat 이 매 턴 검색한다. 이 스크립트는 DB 없이 돌아야 하므로 검색을 가짜로 바꿔 끼운다.
+# 실제 검색은 아래 "RAG 연결 (D-09)" 절에서 DATABASE_URL 이 있을 때만 따로 확인한다.
+from rag.search import Hit  # noqa: E402
+
+real_retrieve = main.retrieve
+
+
+def fake_hit(rank: int, article: str, title: str | None, content: str, product: str = "FB-DEPOSIT-2026") -> Hit:
+    doc_id = "약관_예금거래" if "DEPOSIT" in product else "약관_가계대출거래"
+    return Hit(rank, doc_id, product, article, title, content, 0.0, rank, None, None, None, None, rank,
+               effective_date="2026-07-01")
+
+
+FAKE_HITS = [
+    fake_hit(1, "제10조 제1항", "중도해지이율", "본문 {article} 중괄호가 그대로 남아야 한다"),
+    fake_hit(2, "제5조 제1항", None, "조 제목이 NULL 인 행"),
+]
+main.retrieve = lambda message: FAKE_HITS
+
 results: list[tuple[str, bool, str]] = []
 
 
@@ -209,6 +228,150 @@ with client.stream("POST", "/chat", json={"message": "안녕", "sessionId": sess
     )
 
 llm.stream = original_stream
+
+print("\n== RAG 연결 (D-09) ==")
+captured: dict = {}
+
+
+def capturing_stream(messages, system=None):
+    captured["system"] = system
+    captured["messages"] = messages
+    yield "확인용 답변"
+
+
+llm.stream = capturing_stream
+with client.stream("POST", "/chat", json={"message": "중도해지하면 이자는?", "sessionId": session_id}) as response:
+    read_stream(response)
+system_text = captured.get("system") or ""
+expected_rows = [
+    "(1) [FB-DEPOSIT-2026 제10조 제1항 중도해지이율] 본문 {article} 중괄호가 그대로 남아야 한다",
+    "(2) [FB-DEPOSIT-2026 제5조 제1항 ] 조 제목이 NULL 인 행",
+]
+record(
+    "(a) 검색 결과가 템플릿 줄 형식으로 system 에 들어간다",
+    all(row in system_text.splitlines() for row in expected_rows) and "[근거 자료]" in system_text,
+    f"system {len(system_text)}자 · 근거 줄 {sum(r in system_text.splitlines() for r in expected_rows)} / 2 "
+    "(본문의 {article} 이중 치환 없음 · NULL 조 제목은 빈 칸)",
+)
+record(
+    "(a) 질문은 user 메시지에 원문 그대로 (템플릿에 섞지 않는다)",
+    (captured.get("messages") or [{}])[-1].get("content") == "중도해지하면 이자는?",
+    f"마지막 user = {(captured.get('messages') or [{}])[-1].get('content')!r}",
+)
+record(
+    "(a) 자리표시자가 남지 않는다 (줄 반복 대상)",
+    "({순위})" not in system_text and "{content}" not in system_text,
+    "({순위}) · {content} 잔존 0",
+)
+
+import json  # noqa: E402
+
+
+def citations_for(answer: str, hits: list) -> tuple[list[dict], list[str]]:
+    """가짜 LLM 이 `answer` 를 말할 때 나오는 citation 이벤트와 이벤트 순서."""
+    def fixed_stream(messages, system=None):
+        yield answer
+
+    llm.stream = fixed_stream
+    main.retrieve = lambda message: hits
+    with client.stream("POST", "/chat", json={"message": "확인", "sessionId": session_id}) as response:
+        got = read_stream(response)
+    return [json.loads(x) for x in got["events"].get("citation", [])], got["order"]
+
+
+cites, order = citations_for("중도해지이율은 50%입니다 [FB-DEPOSIT-2026 제10조 제1항].", FAKE_HITS)
+c0 = cites[0] if cites else {}
+record(
+    "(a) 본문이 인용한 조항 -> citation 1건 (계약 6필드)",
+    len(cites) == 1 and c0.get("docName") == "예금거래약관" and c0.get("article") == "제10조 제1항"
+    and c0.get("effectiveDate") == "2026-07-01" and c0.get("articleTitle") == "중도해지이율"
+    and c0.get("sourceUrl", "").startswith("/source/FB-DEPOSIT-2026/"),
+    f"{len(cites)}건 · {c0}",
+)
+record(
+    "(a) 순서 delta -> citation -> done",
+    order[-2:] == ["citation", "done"] and order.index("citation") > order.index("delta"),
+    " -> ".join(order),
+)
+cites, _ = citations_for("수수료는 800원입니다.", FAKE_HITS)
+record(
+    "(b) 인용 없는 답 -> citation 0건 (검색 결과를 출처로 지어내지 않는다)",
+    cites == [],
+    f"{len(cites)}건",
+)
+twin = [fake_hit(1, "제9조", "이자", "예금 제9조"), fake_hit(2, "제9조", "중도상환수수료", "대출 제9조", "FB-LOAN-2026")]
+cites, _ = citations_for("제9조에 따라 계산합니다.", twin)
+record(
+    "(b) 약관명 없는 '제9조' (예금 · 대출 둘 다 검색됨) -> 고르지 않는다 (F-010)",
+    cites == [],
+    f"{len(cites)}건",
+)
+cites, _ = citations_for("대출 약관 [FB-LOAN-2026 제9조]에 따라 계산합니다.", twin)
+record(
+    "(a) 약관 코드까지 있으면 그 한 건만",
+    [c["docCode"] for c in cites] == ["FB-LOAN-2026"],
+    f"{[c['docCode'] for c in cites]}",
+)
+cites, _ = citations_for("제1조 제11항을 봅니다", [fake_hit(1, "제1조 제1항", "목적", "x")])
+record(
+    "(b) '제1조 제1항' 은 '제1조 제11항' 에 걸리지 않는다",
+    cites == [],
+    f"{len(cites)}건",
+)
+llm.stream = capturing_stream
+
+main.retrieve = lambda message: []
+captured.clear()
+with client.stream("POST", "/chat", json={"message": "안녕", "sessionId": session_id}) as response:
+    read_stream(response)
+record(
+    "(b) 검색 0건 -> 템플릿을 쓰지 않는다",
+    "[근거 자료]" not in (captured.get("system") or ""),
+    f"system={captured.get('system')!r}",
+)
+
+
+def failing_retrieve(message):
+    raise main.RetrievalError("확인용 강제 실패")
+
+
+main.retrieve = failing_retrieve
+r = client.post("/chat", json={"message": "안녕", "sessionId": session_id})
+payload = r.json()
+record(
+    "(b) 검색 실패 -> 503 (맨 LLM 으로 조용히 넘어가지 않는다)",
+    r.status_code == 503 and payload.get("error", {}).get("code") == "PROVIDER_UNAVAILABLE",
+    f"HTTP {r.status_code} · code={payload.get('error', {}).get('code')}",
+)
+
+main.retrieve = lambda message: FAKE_HITS
+original_path = main.CONTEXT_TMPL_PATH
+main.CONTEXT_TMPL_PATH = original_path.with_name("no_such_tmpl.md")
+r = client.post("/chat", json={"message": "안녕", "sessionId": session_id})
+main.CONTEXT_TMPL_PATH = original_path
+record(
+    "(b) 템플릿 파일 없음 -> 500 (조용히 근거 없이 답하지 않는다)",
+    r.status_code == 500,
+    f"HTTP {r.status_code}",
+)
+
+# 실제 검색 — DB · 임베딩이 있을 때만. KB-01 은 벡터 단독 근거 1위가 예금 제5조 제1항이다(D-08 5.1.1절)
+if os.getenv("DATABASE_URL", "").strip():
+    try:
+        real_hits = real_retrieve("ATM으로 밤 9시에 다른 은행 계좌로 보내면 수수료가 얼마 나와요?")
+        top = f"{real_hits[0].product} {real_hits[0].article}" if real_hits else "없음"
+        record(
+            "실제 검색 KB-01 -> 상위 5 · 1위 예금 제5조 제1항",
+            len(real_hits) == main.RAG_TOP_K and top == "FB-DEPOSIT-2026 제5조 제1항",
+            f"{len(real_hits)}건 · 1위 {top}",
+        )
+    except main.RetrievalError as e:
+        record("실제 검색 KB-01", False, f"검색 실패 — {e}")
+else:
+    print("  [SKIP] 실제 검색 — DATABASE_URL 미설정")
+
+llm.stream = original_stream
+main.retrieve = lambda message: FAKE_HITS
 
 print("\n== 세션 계약 ==")
 session_id, cookie = new_cookie("C003", "확인용3")
