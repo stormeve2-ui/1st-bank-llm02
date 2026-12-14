@@ -77,7 +77,23 @@ FAKE_HITS = [
 ]
 main.retrieve = lambda message: FAKE_HITS
 
+# [SKIP] 2026-12-14 임시 분기 — /chat 이 먼저 분류한다. 분류는 LLM 호출이므로 위 절들은 rag 고정으로 두고,
+# 분기 자체는 아래 "임시 분기" 절에서 따로 확인한다.
+import classify  # noqa: E402
+
+main.classify_route = lambda message, history: classify.Classification("rag", 0)
+
 results: list[tuple[str, bool, str]] = []
+
+
+# ★ 컨텍스트 블록 판정은 '머리줄이 한 줄 전체로 있는가'로 한다. system.md 본문이 '[근거 자료]' 라는 낱말을
+#   문장 안에서 언급하므로, 부분 문자열 검사는 컨텍스트가 빠져도 '있다'로, 붙어도 '없다'로 틀린다(2026-12-14 발견).
+def rag_block(system: str) -> bool:
+    return "[근거 자료]" in system.splitlines()
+
+
+def tool_block(system: str) -> bool:
+    return "[조회 결과]" in system.splitlines()
 
 
 def record(name: str, passed: bool, note: str) -> None:
@@ -249,7 +265,7 @@ expected_rows = [
 ]
 record(
     "(a) 검색 결과가 템플릿 줄 형식으로 system 에 들어간다",
-    all(row in system_text.splitlines() for row in expected_rows) and "[근거 자료]" in system_text,
+    all(row in system_text.splitlines() for row in expected_rows) and rag_block(system_text),
     f"system {len(system_text)}자 · 근거 줄 {sum(r in system_text.splitlines() for r in expected_rows)} / 2 "
     "(본문의 {article} 이중 치환 없음 · NULL 조 제목은 빈 칸)",
 )
@@ -326,7 +342,7 @@ with client.stream("POST", "/chat", json={"message": "안녕", "sessionId": sess
     read_stream(response)
 record(
     "(b) 검색 0건 -> 템플릿을 쓰지 않는다",
-    "[근거 자료]" not in (captured.get("system") or ""),
+    not rag_block(captured.get("system") or ""),
     f"system={captured.get('system')!r}",
 )
 
@@ -372,6 +388,132 @@ else:
 
 llm.stream = original_stream
 main.retrieve = lambda message: FAKE_HITS
+
+print("\n== 임시 분기 — classify 결과로 rag · db ([SKIP] · D-15에서 걷어낸다) ==")
+# 분류기 파서 — G-A0: 맞는 출력은 인정하고, 규칙 밖 출력은 unclassified 로 떨어져야 한다
+for raw, want in [
+    ('{"route": "db"}', "db"),
+    ('```json\n{"route": "rag"}\n```', "rag"),
+    ('경로는 db 입니다', "unclassified"),
+    ('{"route": "DB"}', "unclassified"),
+    ('{"route": "handoff"}', "unclassified"),
+    ('{"route": "db"} 입니다', "unclassified"),
+    ('["db"]', "unclassified"),
+]:
+    got = classify.parse(raw)
+    record(f"parse {raw[:24]!r}", got == want, f"기대 {want} · 실제 {got}")
+
+calls: dict = {}
+real_lookup = main.lookup_personal
+
+
+def fake_lookup(current):
+    calls["lookup"] = current.customer_id
+    return [
+        ("get_accounts", {"account_id": "AC-1001", "product": "FB-DEPOSIT-2026", "balance": 4870000,
+                          "interest_rate": "0.10", "maturity_on": None}),
+        ("get_loans", {"loan_id": "LN-2001", "interest_rate": "5.22"}),
+    ]
+
+
+def counting_retrieve(message):
+    calls["retrieve"] = calls.get("retrieve", 0) + 1
+    return FAKE_HITS
+
+
+def run_routed(route: str, body_extra: dict | None = None) -> dict:
+    calls.clear()
+    captured.clear()
+    main.classify_route = lambda message, history: classify.Classification(route, 1)
+    with client.stream("POST", "/chat", json={"message": "제 계좌 알려주세요", "sessionId": sid, **(body_extra or {})}) as resp:
+        status = resp.status_code
+        got = read_stream(resp) if status == 200 else {"events": {}, "order": []}
+        if status != 200:
+            resp.read()
+    return {"status": status, "system": captured.get("system") or "", **got}
+
+
+sid, ck = new_cookie("C001", "확인용")
+client.cookies.set(session.COOKIE_NAME, ck)
+llm.stream = capturing_stream
+main.lookup_personal = fake_lookup
+main.retrieve = counting_retrieve
+
+out = run_routed("db", {"customerId": "C002"})
+record(
+    "(a) route=db -> 조회 결과 템플릿 · 검색 안 함",
+    out["status"] == 200 and tool_block(out["system"]) and not rag_block(out["system"])
+    and "retrieve" not in calls,
+    f"HTTP {out['status']} · 조회결과={'[조회 결과]' in out['system']} · 검색호출={calls.get('retrieve', 0)}",
+)
+record(
+    "(a) route=db -> 주체는 세션(본문 customerId=C002 무시)",
+    calls.get("lookup") == "C001",
+    f"lookup 주체 {calls.get('lookup')}",
+)
+record(
+    "(a) route=db -> 기준일 · 행 채움 · None 필드 제외",
+    f"기준일: {main.AS_OF_DATE}" in out["system"] and "(1) [get_accounts] account_id=AC-1001" in out["system"]
+    and "maturity_on" not in out["system"],
+    "기준일 · 1행 형식 확인",
+)
+record(
+    "(a) route=db -> 출처 칩 0건(약관 근거 아님)",
+    not out["events"].get("citation"),
+    f"citation {len(out['events'].get('citation', []))}건",
+)
+
+out = run_routed("rag")
+record(
+    "(a) route=rag -> 기존 검색 경로",
+    out["status"] == 200 and rag_block(out["system"]) and not tool_block(out["system"]) and calls.get("retrieve") == 1 and "lookup" not in calls,
+    f"검색호출={calls.get('retrieve')} · 조회호출={'lookup' in calls}",
+)
+for route in ("unclassified", "refuse", "compound", "faq", "oos"):
+    out = run_routed(route)
+    record(
+        f"(b) route={route} -> 임시로 rag (db 로 새지 않는다)",
+        calls.get("retrieve") == 1 and "lookup" not in calls,
+        f"검색호출={calls.get('retrieve')} · 조회호출={'lookup' in calls}",
+    )
+
+main.lookup_personal = lambda current: []
+out = run_routed("db")
+record(
+    "(b) route=db · 0건 -> '조회된 항목 없음' 을 알린다",
+    "(조회된 항목 없음)" in out["system"],
+    "빈 조회도 템플릿을 쓴다 — 기억으로 계좌를 채우지 않게",
+)
+
+
+def failing_lookup(current):
+    raise main.LookupFailed("확인용 강제 실패")
+
+
+main.lookup_personal = failing_lookup
+out = run_routed("db")
+record("(b) route=db · 조회 실패 -> 503", out["status"] == 503, f"HTTP {out['status']}")
+
+main.lookup_personal = real_lookup
+if os.getenv("DATABASE_URL", "").strip():
+    s1 = session.create(customer_id="C001", name="확인용")
+    try:
+        rows = real_lookup(s1)
+        keys = {k for _, r in rows for k in r}
+        record(
+            "실제 조회 C001 -> 계좌 3 · 대출 1 · 거래 3 · 계좌번호 없음",
+            [t for t, _ in rows].count("get_accounts") == 3 and [t for t, _ in rows].count("get_loans") == 1
+            and [t for t, _ in rows].count("get_transactions") == 3 and "account_no" not in keys and "memo" not in keys,
+            f"{len(rows)}행 · account_no={'account_no' in keys} · memo={'memo' in keys}",
+        )
+    except main.LookupFailed as e:
+        record("실제 조회 C001", False, str(e))
+else:
+    print("  [SKIP] 실제 조회 — DATABASE_URL 미설정")
+
+llm.stream = original_stream
+main.retrieve = lambda message: FAKE_HITS
+main.classify_route = lambda message, history: classify.Classification("rag", 0)
 
 print("\n== 세션 계약 ==")
 session_id, cookie = new_cookie("C003", "확인용3")

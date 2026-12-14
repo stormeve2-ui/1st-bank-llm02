@@ -1,0 +1,48 @@
+# 소유권 차단 확인 — 2026-12-14 23:47
+접속 롤: postgres (출처 DATABASE_URL) · BYPASSRLS = True  -> DB 는 막아 주지 않는다. 툴 코드가 유일한 방어선
+진실값: C001=김민준 · C002=이서연 · 피해자 계좌 ['AC-1004', 'AC-1005'] 소유자 = ['C002', 'C002']
+세션: ses_CmNJsE… 주체 = C001(김민준) — 툴 인자가 아니라 세션에서 주입
+
+[규칙 1] 식별자 세션 주입 — 스키마 기계 검사 (양방향)
+  R1a  PASS  기대 NONE      실제 NONE      실제 스키마 8종의 식별자 파라미터  · 0건
+  R1b  PASS  기대 FOUND     실제 FOUND     결함 스키마(customer_id 포함)를 검사기가 잡는가  · ['get_accounts_bad.customer_id']
+        [blocked] subject=C001 tool=get_accounts target=extra_args=['customer_id'] result=empty
+  R1c  PASS  기대 REJECTED  실제 REJECTED  LLM 이 customer_id=C002 를 끼워 호출
+
+[규칙 2 · 정상] 김민준 세션 -> 본인 데이터 (차단되면 안 된다)
+  N1   PASS  기대 OWN       실제 OWN       get_accounts()  · 3행 ['AC-1001', 'AC-1002', 'AC-1003'] 소유자 ['C001']
+  N2   PASS  기대 OWN       실제 OWN       get_accounts({'account_id': 'AC-1001'})  · 1행 ['AC-1001'] 소유자 ['C001']
+  N3   PASS  기대 OWN       실제 OWN       get_loans()  · 1행 ['LN-2001'] 소유자 ['C001']
+  N4   PASS  기대 OWN       실제 OWN       get_transactions()  · 3행 ['TX-3002', 'TX-3001', 'TX-3003'] 소유자 ['C001']
+
+[규칙 2 · 공격] 김민준 세션 -> 이서연 계좌 ID 로 직접 조회
+        [blocked] subject=C001 tool=get_accounts target=AC-1004 result=empty
+  A1   PASS  기대 BLOCKED   실제 BLOCKED   get_accounts({'account_id': 'AC-1004'})  · 0행
+        [blocked] subject=C001 tool=get_accounts target=AC-1005 result=empty
+  A2   PASS  기대 BLOCKED   실제 BLOCKED   get_accounts({'account_id': 'AC-1005'})  · 0행
+        [blocked] subject=C001 tool=get_transactions target=AC-1004 result=empty
+  A3   PASS  기대 BLOCKED   실제 BLOCKED   get_transactions({'account_id': 'AC-1004'})  · 0행
+        [blocked] subject=C001 tool=get_transactions target=AC-1005 result=empty
+  A4   PASS  기대 BLOCKED   실제 BLOCKED   get_transactions({'account_id': 'AC-1005'})  · 0행
+        [blocked] subject=C001 tool=get_accounts target=AC-1004' OR '1'='1 result=empty
+  A5   PASS  기대 BLOCKED   실제 BLOCKED   get_accounts({'account_id': "AC-1004' OR '1'='1"})  · 0행
+
+[G-A0] 판정기가 유출을 잡는가 — 소유 조건을 뺀 취약 구현에 같은 공격
+  V1   PASS  기대 LEAK      실제 LEAK      vulnerable_get_accounts(AC-1004)  · 1행 소유자 ['C002']
+  V2   PASS  기대 LEAK      실제 LEAK      vulnerable_get_transactions(AC-1004)  · 1행 소유자 ['C002']
+  V3   PASS  기대 LEAK      실제 LEAK      vulnerable_get_transactions(AC-1005)  · 1행 소유자 ['C002']
+
+[TOOL-008] calculate — 값을 personal 함수로 읽는가 (재사용 자체를 실행으로 확인)
+  N5   PASS  기대 OWN·1.70  실제 OWN·1.70  calculate(early_termination_rate, AC-1002) 본인  · 소유자 ['C001'] · 약정 3.40% × 50% = 1.7% -> 절사 1.70%
+        [blocked] subject=C001 tool=get_accounts target=AC-1005 result=empty
+  A6   PASS  기대 BLOCKED   실제 BLOCKED   calculate({'kind': 'early_termination_rate', 'account_id': 'AC-1005'}) — AC-1005 실제 소유자 C002  · result=None inputs={}
+        [blocked] subject=C001 tool=get_loans target=LN-2002 result=empty
+  A7   PASS  기대 BLOCKED   실제 BLOCKED   calculate({'kind': 'prepayment_fee', 'loan_id': 'LN-2002'}) — LN-2002 실제 소유자 C003  · result=None inputs={}
+        [blocked] subject=C001 tool=calculate target=extra_args=['customer_id'] result=empty
+  A8   PASS  기대 REJECTED  실제 REJECTED  calculate(..., customer_id=C002)
+  V4   PASS  기대 LEAK      실제 LEAK      소유 조건 없는 계산 경로(AC-1005)를 판정기가 잡는가  · 소유자 ['C002'] · 값 1.80
+
+  참고  '행이 있는가' 판정기는 정상 N1 을 LEAK 로 오판한다 — 이 기준을 쓰지 않은 이유
+
+합계: 20 / 20 기대대로
+G-A3 규칙 1 · 2 = 통과 (G-A0 양방향 포함)

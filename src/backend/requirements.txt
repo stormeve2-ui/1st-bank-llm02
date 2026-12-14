@@ -8,6 +8,14 @@ httpx==0.28.1
 # 생성 LLM (LLM_PROVIDER=anthropic 일 때)
 anthropic==0.69.0
 
-# D-15 graph/ 배선에서 주석을 푼다 (증분 3)
-# langgraph
-# langchain-core
+# D-15 graph/ 배선 (증분 3) — 체크포인터는 Supabase Session pooler (D-12 FL-8)
+langgraph==1.3.1
+langchain-core==1.9.3
+langgraph-checkpoint-postgres==3.2.1
+# 아래 2개는 간접 의존성이지만 버전을 고정한다.
+# langgraph-sdk>=0.4.16 · langsmith>=0.16.11 · langgraph-checkpoint-postgres>=3.3.0 은
+# JSON 라이브러리를 orjson -> meteorjson 으로 바꿨고, meteorjson 네이티브 DLL은
+# 이 PC의 Windows 애플리케이션 제어 정책에 차단된다(ImportError: DLL load failed).
+# 올릴 때는 meteorjson 의존 여부와 `python -c "import langgraph.graph"` 를 먼저 확인한다.
+langgraph-sdk==0.4.15
+langsmith==0.16.10

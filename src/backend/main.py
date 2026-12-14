@@ -61,6 +61,8 @@ except ImportError:  # python-dotenv 가 없어도 동작한다
 import llm  # noqa: E402  (provider 추상화 — 손대지 않는 단일 지점)
 import session  # noqa: E402  (주체는 여기서만 정해진다 — D-03 4.2절 · G-A3)
 from rag import embed as embedder  # noqa: E402  (임베딩은 전송 판정이 달라 llm.py 와 분리한다 — D-03 3.1절)
+import classify  # noqa: E402  (경로 분류 — [SKIP] 선행 구현 · D-15 에서 진입 노드로)
+from tools import personal as personal_tools  # noqa: E402  (개인 조회 툴 — G-A3 · D-10 초판)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
@@ -621,6 +623,75 @@ def build_context(hits: list) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------------------
+# [SKIP] 2026-12-14 임시 분기 — 분류 결과로 rag · db 를 나눈다 (# D-15에서 걷어낸다 — graph/ 로 이관)
+#
+#   classify.route == "db"  ->  개인 조회 툴 3종(세션 주체) -> prompts/tool_context_tmpl.md
+#   그 밖 전부              ->  기존 D-09 검색(rag)
+#
+# ★ faq · compound · refuse · oos · unclassified 도 아직 rag 로 간다. 경로 6종 분기는 D-15 다.
+#   특히 refuse 가 검색을 타므로 금지 요청 방어는 지금 system.md 문장 하나뿐이다(출구 검사 D-12 전).
+# ★ db 는 지금 "고객 본인 데이터 전부"를 넣는다 — LLM 이 툴을 고르는 tool_use 는 D-15 다.
+#   공개 조회(get_rate) 가 없으므로 고시 금리 질문(INT-012 · 013)은 db 로 와도 숫자를 낼 수 없다 — 템플릿이 막는다.
+# ---------------------------------------------------------------------------
+TOOL_CONTEXT_TMPL_PATH = Path(__file__).resolve().parents[2] / "prompts" / "tool_context_tmpl.md"
+_TOOL_ROW_PREFIX = "({순위})"
+_TOOL_SLOT = re.compile(r"\{(순위|tool|row|기준일)\}")
+
+# check_chat.py 가 가짜로 바꿔 끼우는 두 지점
+classify_route = classify.classify
+
+
+class LookupFailed(Exception):
+    """개인 조회 실패(DB). 스트림 시작 전이므로 HTTP 오류로 끝난다."""
+
+
+def lookup_personal(current: session.Session) -> list[tuple[str, dict]]:
+    """세션 주체의 계좌 · 대출 · 최근 거래 10건. 주체는 세션에서만 온다(G-A3 규칙 1)."""
+    if not DATABASE_URL:
+        raise LookupFailed("DATABASE_URL 미설정")
+    ctx = personal_tools.ToolContext.from_session(current)
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(personal_tools.db_url(), row_factory=dict_row) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                out: list[tuple[str, dict]] = []
+                for name in ("get_accounts", "get_loans", "get_transactions"):
+                    out += [(name, r) for r in personal_tools.dispatch(ctx, cur, name, {})]
+                return out
+    except Exception as e:
+        raise LookupFailed(f"{type(e).__name__}: {e}") from e
+
+
+def _fmt_value(v) -> str:
+    return v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
+def build_tool_context(rows: list[tuple[str, dict]]) -> str:
+    """조회 결과를 prompts/tool_context_tmpl.md 에 채운다. 0건이어도 템플릿을 쓴다 —
+    "조회했고 없다"를 알려야 LLM 이 기억으로 계좌를 지어내지 않는다(0건 줄은 빈 채로 빠진다)."""
+    template = TOOL_CONTEXT_TMPL_PATH.read_text(encoding="utf-8").strip()
+    out: list[str] = []
+    for line in template.splitlines():
+        if not line.startswith(_TOOL_ROW_PREFIX):
+            out.append(_TOOL_SLOT.sub(lambda m: AS_OF_DATE if m.group(1) == "기준일" else m.group(0), line))
+            continue
+        if not rows:
+            out.append("(조회된 항목 없음)")
+        for rank, (tool, row) in enumerate(rows, 1):
+            values = {
+                "순위": str(rank),
+                "tool": tool,
+                "row": " · ".join(f"{k}={_fmt_value(v)}" for k, v in row.items() if v is not None),
+                "기준일": AS_OF_DATE,
+            }
+            out.append(_TOOL_SLOT.sub(lambda m: values[m.group(1)], line))
+    return "\n".join(out)
+
+
 def doc_name_of(doc_id: str) -> str:
     """`chunks.doc_id`(원문 파일명 `약관_예금거래`) -> 표시 문서명 `예금거래약관`.
     문서명 테이블이 없어 파일명 규칙에서 만든다 — 규칙 밖 이름은 그대로 낸다(지어내지 않는다)."""
@@ -693,23 +764,50 @@ def chat(body: ChatRequest, request: Request):
     turn_id = "trn_" + secrets.token_urlsafe(16)
     started = time.perf_counter()
 
-    # 증분 2 D-09 — 검색 → 템플릿 → system 에 덧붙인다 (# D-15에서 걷어낸다 — 임시 직결)
-    try:
-        hits = retrieve(message)
-        context = build_context(hits)
-    except RetrievalError as e:
-        print(f"[chat] retrieval failed: {e}", flush=True)
-        raise fail(503, "PROVIDER_UNAVAILABLE", "지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from e
-    except OSError as e:
-        print(f"[chat] context template unreadable: {e}", flush=True)
-        raise fail(500, "INTERNAL_ERROR", "답변을 준비하지 못했습니다.") from e
-    rag_ms = round((time.perf_counter() - started) * 1000)
-    # 질문 원문은 남기지 않는다 — 어떤 조각이 들어갔는지만 (발화 마스킹은 D-13 전)
+    # [SKIP] 임시 분기 — 분류 → db 면 개인 조회, 그 밖은 검색 (# D-15에서 걷어낸다)
+    # 경로는 서버 로그에만 남긴다. meta 에 route 를 싣지 않는다(D-02 2.3절).
+    cls = classify_route(message, messages[:-1])
+    branch = "db" if cls.route == "db" else "rag"
     print(
-        f"[chat] rag hits={len(hits)} ms={rag_ms} top="
-        + " | ".join(f"{h.product} {h.article}" for h in hits),
+        f"[chat] route={cls.route} branch={branch} classify_ms={cls.ms}"
+        + (f" error={cls.error} raw={cls.raw[:80]!r}" if cls.error else ""),
         flush=True,
     )
+
+    hits: list = []
+    if branch == "db":
+        try:
+            rows = lookup_personal(current)
+            context = build_tool_context(rows)
+        except LookupFailed as e:
+            print(f"[chat] lookup failed: {e}", flush=True)
+            raise fail(503, "PROVIDER_UNAVAILABLE", "지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from e
+        except OSError as e:
+            print(f"[chat] tool context template unreadable: {e}", flush=True)
+            raise fail(500, "INTERNAL_ERROR", "답변을 준비하지 못했습니다.") from e
+        print(
+            f"[chat] db rows={len(rows)} ms={round((time.perf_counter() - started) * 1000)} tools="
+            + ",".join(sorted({t for t, _ in rows})),
+            flush=True,
+        )
+    else:
+        # 증분 2 D-09 — 검색 → 템플릿 → system 에 덧붙인다 (# D-15에서 걷어낸다 — 임시 직결)
+        try:
+            hits = retrieve(message)
+            context = build_context(hits)
+        except RetrievalError as e:
+            print(f"[chat] retrieval failed: {e}", flush=True)
+            raise fail(503, "PROVIDER_UNAVAILABLE", "지금은 답변을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from e
+        except OSError as e:
+            print(f"[chat] context template unreadable: {e}", flush=True)
+            raise fail(500, "INTERNAL_ERROR", "답변을 준비하지 못했습니다.") from e
+        rag_ms = round((time.perf_counter() - started) * 1000)
+        # 질문 원문은 남기지 않는다 — 어떤 조각이 들어갔는지만 (발화 마스킹은 D-13 전)
+        print(
+            f"[chat] rag hits={len(hits)} ms={rag_ms} top="
+            + " | ".join(f"{h.product} {h.article}" for h in hits),
+            flush=True,
+        )
 
     system_prompt = "\n\n".join(part for part in (load_system_prompt(), context) if part)
 

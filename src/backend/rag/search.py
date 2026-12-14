@@ -23,7 +23,7 @@
           LLM 출력이 1 ~ N 의 순열이 아니거나 호출이 실패하면 **원래 순서를 그대로 쓰고** `rerank` 를 `"fallback"` 으로 남긴다
           — 검색이 LLM 장애로 멈추지 않게. 끈 상태(기본값)에서는 LLM 을 호출하지 않는다.
           ★ 질의가 외부 LLM 으로 나간다 — 생성과 같은 REG-010 판정을 따른다. 마스킹은 호출하는 쪽(D-09 `/chat`)의 몫이다.
-          ★ 리랭킹 프롬프트(`RERANK_SYSTEM`)는 지금 이 파일에 둔다 — D-14 `prompts/` 차례에 옮기고 D-11 에 이력을 적는다.
+          ★ 리랭킹 프롬프트는 `prompts/rerank.md` 에 있다(D-14 · 2026-12-14 이관 · 문장 무변경). 이력은 D-11 6절.
 
 여기서 하지 않는 것: 프롬프트 조립 · `/chat` 연결 (D-09).
 """
@@ -34,6 +34,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable
 
 # ── 조사 목록 — 긴 것부터 맞춘다("에서" 를 '서' 보다 먼저). 바꾸면 설계서 5.1절에 새 행으로 재측정 ──
@@ -164,13 +165,13 @@ def search_with_vector(conn, text: str, qvec: str, *, limit: int = TOP_K, produc
 
 # ── 리랭킹 ──
 
-RERANK_SYSTEM = (
-    "너는 은행 약관 검색 결과의 재정렬기다. 고객 질문과 약관 조각 목록을 받는다.\n"
-    "질문에 답하는 데 필요한 조건과 값을 **직접** 담은 조각을 앞에 둔다. "
-    "같은 조의 다른 항이나 비슷한 낱말만 담은 조각은 뒤로 보낸다.\n"
-    "출력은 조각 번호를 적합한 순서대로 나열한 JSON 배열 하나만 쓴다. 모든 번호를 정확히 한 번씩 쓴다. "
-    "설명을 붙이지 않는다. 예: [2, 1, 3, 5, 4]"
-)
+# 리랭킹 프롬프트는 prompts/rerank.md (D-14 · D-11 5.3절). 문장을 여기 두지 않는다 — 변경 이력이 두 곳으로 갈린다.
+RERANK_PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "rerank.md"
+
+
+def load_rerank_system() -> str:
+    """prompts/rerank.md 를 읽는다. 없으면 OSError — 호출 쪽(rerank_hits)이 원래 순서로 되돌린다."""
+    return RERANK_PROMPT_PATH.read_text(encoding="utf-8").strip()
 
 
 def _rerank_prompt(question: str, hits: list[Hit]) -> str:
@@ -206,8 +207,8 @@ def rerank_hits(question: str, hits: list[Hit], gen: Callable[[list[dict], str],
     if gen is None:
         from llm import generate as gen
     try:
-        raw = gen([{"role": "user", "content": _rerank_prompt(question, head)}], RERANK_SYSTEM)
-    except Exception:  # LLM 장애로 검색을 멈추지 않는다 — 원래 순서
+        raw = gen([{"role": "user", "content": _rerank_prompt(question, head)}], load_rerank_system())
+    except Exception:  # LLM 장애 · rerank.md 없음으로 검색을 멈추지 않는다 — 원래 순서
         return [replace(h, rerank="fallback-error") for h in head] + tail
     order = parse_order(raw, len(head))
     if order is None:

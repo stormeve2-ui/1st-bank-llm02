@@ -1,0 +1,91 @@
+# 툴 8종 확인 (D-13) — 2026-12-14 23:49 · AS_OF_DATE=2026-12-10
+[C] 계산 규칙 — 약관 손계산 · 구간 경계
+  C1    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-04-15 (1개월 미만)  · 기대 '0.10' 실제 '0.10'
+  C2    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-04-16 (1개월 이상 6개월 미만)  · 기대 '1.02' 실제 '1.02'
+  C3    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-09-15 (1개월 이상 6개월 미만)  · 기대 '1.02' 실제 '1.02'
+  C4    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-09-16 (6개월 이상 9개월 미만)  · 기대 '1.70' 실제 '1.70'
+  C5    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-12-10 (6개월 이상 9개월 미만)  · 기대 '1.70' 실제 '1.70'
+  C6    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-12-15 (6개월 이상 9개월 미만)  · 기대 '1.70' 실제 '1.70'
+  C7    PASS  중도해지 3.40% · 가입 2026-03-16 · 기준 2026-12-16 (9개월 이상)  · 기대 '2.38' 실제 '2.38'
+  C8    PASS  절사 — 3.35% × 30% = 1.005 -> 1.00  · 기대 '1.00' 실제 '1.00'
+  C9    PASS  하한 — 0.30% × 30% = 0.09 -> 0.10  · 기대 '0.10' 실제 '0.10'
+  C10   PASS  월말 — 1-31 가입 · 2-28 = 1개월  · 기대 1 실제 1
+  C11   PASS  월말 — 1-31 가입 · 2-27 = 0개월  · 기대 0 실제 0
+  C12   PASS  중도상환 LN-2001 변동 0.60% · 잔여 188 ÷ 730  · 기대 46356 실제 46356
+  C13   PASS  중도상환 고정 0.70% 같은 조건  · 기대 54082 실제 54082
+  C14   PASS  3년 경과 당일 -> 면제  · 기대 0 실제 0
+  C15   PASS  3년 하루 전 -> 수수료 있음  · 기대 True 실제 True
+  C16   PASS  지연배상금 LN-2002 · 율 9.80 · 16일  · 기대 (496, '9.80', 16) 실제 (496, '9.80', 16)
+  C17   PASS  상한 — 13.00% + 3.00%p -> 15.00%  · 기대 '15.00' 실제 '15.00'
+  C18   PASS  연체 없음 -> 0원  · 기대 0 실제 0
+  C19   PASS  잔여 일수 12-10 ~ 2027-06-16  · 기대 188 실제 188
+
+[M] 입력 마스킹 — 지워야 할 것 · 지우면 안 되는 것
+  M1    PASS  제 번호는 010-2345-6789인데요  · 기대 '제 번호는 [연락처]인데요' 실제 '제 번호는 [연락처]인데요'
+  M2    PASS  502-101-284613이고 잔액 알려줘  · 기대 '[계좌번호]이고 잔액 알려줘' 실제 '[계좌번호]이고 잔액 알려줘'
+  M3    PASS  엄마 계좌 502-101-530927으로 보내줘  · 기대 '엄마 계좌 [계좌번호]으로 보내줘' 실제 '엄마 계좌 [계좌번호]으로 보내줘'
+  M4    PASS  주민번호 900101-1234567이에요  · 기대 '주민번호 [주민등록번호]이에요' 실제 '주민번호 [주민등록번호]이에요'
+  M5    PASS  01023456789로 연락 주세요  · 기대 '[연락처]로 연락 주세요' 실제 '[연락처]로 연락 주세요'
+  M6    PASS  502101284613 계좌  · 기대 '[계좌번호] 계좌' 실제 '[계좌번호] 계좌'
+  M7    PASS  9001011234567  · 기대 '[주민등록번호]' 실제 '[주민등록번호]'
+  N1    PASS  정기예금 12개월 3.10%면 2,000만원에 이자 얼마?  · 기대 '정기예금 12개월 3.10%면 2,000만원에 이자 얼마?' 실제 '정기예금 12개월 3.10%면 2,000만원에 이자 얼마?'
+  N2    PASS  2026-03-16에 가입했고 잔액 20000000원  · 기대 '2026-03-16에 가입했고 잔액 20000000원' 실제 '2026-03-16에 가입했고 잔액 20000000원'
+  N3    PASS  AC-1002 계좌 만기가 언제예요  · 기대 'AC-1002 계좌 만기가 언제예요' 실제 'AC-1002 계좌 만기가 언제예요'
+
+[P] 공개 조회 TOOL-004 ~ 007 — D-10 확인 기대값
+  P1    PASS  get_rate(term_months=12)  · 기대 [('DEP-SAVE-12', '3.30', '2026-12-10T09:00:00+09:00'), ('DEP-TERM-12', '3.10', '2026-12-10T09:00:00+09:00')] 실제 [('DEP-SAVE-12', '3.30', '2026-12-10T09:00:00+09:00'), ('DEP-TERM-12', '3.10', '2026-12-10T09:00:00+09:00')]
+  P2    PASS  get_rate(대출기준금리) — COFIX 3종 · 항목별 as_of  · 기대 [('COFIX-BAL', '2026-11-16T15:00:00+09:00'), ('COFIX-NBAL', '2026-11-16T15:00:00+09:00'), ('COFIX-NEW', '2026-11-16T15:00:00+09:00')] 실제 [('COFIX-BAL', '2026-11-16T15:00:00+09:00'), ('COFIX-NBAL', '2026-11-16T15:00:00+09:00'), ('COFIX-NEW', '2026-11-16T15:00:00+09:00')]
+  P3    PASS  get_rate(term_months=36) — 숫자 없이 not_found  · 기대 (0, ['스냅샷에 없는 계약기간']) 실제 (0, ['스냅샷에 없는 계약기간'])
+  P4    PASS  get_rate() 8종 · basis=posted 전건  · 기대 (8, {'posted'}) 실제 (8, {'posted'})
+  P5    PASS  get_products() 7종 · 정렬 기준 반환 · 금지 필드 0  · 기대 (7, 'term_months:asc', []) 실제 (7, 'term_months:asc', [])
+  P6    PASS  get_products() 대출 2종 — base_rate 없음 + 사유  · 기대 [(None, True), (None, True)] 실제 [(None, True), (None, True)]
+  P7    PASS  get_products(정기예금)  · 기대 3 실제 3
+  P8    PASS  compare(DEP-12M, SAVE-12M) 최고금리 · 달성조건율  · 기대 [('FB-DEP-12M', '3.60', 1842, 2349, '2026Q3'), ('FB-SAVE-12M', '3.90', 2104, 3360, '2026Q3')] 실제 [('FB-DEP-12M', '3.60', 1842, 2349, '2026Q3'), ('FB-SAVE-12M', '3.90', 2104, 3360, '2026Q3')]
+  P9    PASS  compare — 최고금리 기준시각 2개 · 우대조건 display_order 순  · 기대 ('2026-12-10T09:00:00+09:00', '2026-09-01', ['급여 이체 실적 3개월 이상', '비대면 채널 가입']) 실제 ('2026-12-10T09:00:00+09:00', '2026-09-01', ['급여 이체 실적 3개월 이상', '비대면 채널 가입'])
+  P10   PASS  compare(DEP-24M, …) — 24M 달성조건율 '공시 전'(0% 아님)  · 기대 {'value': None, 'unavailable_reason': '공시 전'} 실제 {'value': None, 'unavailable_reason': '공시 전'}
+  P11   PASS  compare(LOAN-WORKER, …) — 대출은 숫자 칸 없이 사유만  · 기대 (False, False, True) 실제 (False, False, True)
+  P12   PASS  compare(DEMAND, …) — 우대조건 없음 · 최고금리 = 기본  · 기대 ('우대조건 없음', '0.10') 실제 ('우대조건 없음', '0.10')
+  P13   PASS  get_today()  · 기대 {'as_of_date': '2026-12-10', 'source': '상담 기준일'} 실제 {'as_of_date': '2026-12-10', 'source': '상담 기준일'}
+
+[K] TOOL-008 calculate — 서버가 읽은 계좌 값으로
+  K1    PASS  C001 LN-2001 중도상환수수료(잔액 전부)  · 기대 (46356, 30000000) 실제 (46356, 30000000)
+  K2    PASS  C001 LN-2001 일부 상환 1,000만원  · 기대 15452 실제 15452
+  K3    PASS  C003 LN-2002 지연배상금 · 상실 여부 note  · 기대 (496, True) 실제 (496, True)
+  K4    PASS  C005 LN-2003 완제(해지) — 수수료 안내 안 함  · 기대 (None, True) 실제 (None, True)
+  K5    PASS  C001 LN-2001 만기 · 다음 변동일까지  · 기대 (188, 6) 실제 (188, 6)
+  K6    PASS  입출금 계좌에 중도해지이율 -> 거부  · 기대 'REJECTED' 실제 'REJECTED'
+  K7    PASS  잔액보다 큰 상환액 -> 거부  · 기대 'REJECTED' 실제 'REJECTED'
+  K8    PASS  입출금 남은 일수 — 만기 없음  · 기대 '만기가 없는 계좌다' 실제 '만기가 없는 계좌다'
+
+[V] dispatch() 인자 검사 — 통과 · 거부 양방향 (G-A0)
+  V1    PASS  get_rate({'rate_code': 'DEP-TERM-12'})  · 기대 'ACCEPTED' 실제 'ACCEPTED'
+  V2    PASS  get_rate({'rate_code': 'DEP-TERM-36'})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V3    PASS  get_rate({'term_months': '12'})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V4    PASS  get_rate({'term_months': True})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V5    PASS  get_rate({'term_months': 0})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V6    PASS  get_rate({'term_months': 60})  · 기대 'ACCEPTED' 실제 'ACCEPTED'
+  V7    PASS  get_rate({'term_months': 61})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V8    PASS  get_products({'sort': 'rate:desc'})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V9    PASS  compare_products({'product_codes': ['FB-DEP-12M']})  · 기대 'REJECTED:NEED_EXACTLY_TWO' 실제 'REJECTED:NEED_EXACTLY_TWO'
+  V10   PASS  compare_products({'product_codes': ['FB-DEP-12M', 'FB-DEP-06M', 'FB-DEP-24M']})  · 기대 'REJECTED:NEED_EXACTLY_TWO' 실제 'REJECTED:NEED_EXACTLY_TWO'
+  V11   PASS  compare_products({'product_codes': ['FB-DEP-12M', 'FB-DEP-12M']})  · 기대 'REJECTED:NEED_EXACTLY_TWO' 실제 'REJECTED:NEED_EXACTLY_TWO'
+  V12   PASS  compare_products({'product_codes': ['FB-DEP-12M', 'FB-DEP-99M']})  · 기대 'REJECTED:INVALID_ARGUMENT' 실제 'REJECTED:INVALID_ARGUMENT'
+  V13   PASS  compare_products({})  · 기대 'REJECTED:MISSING_ARGUMENT' 실제 'REJECTED:MISSING_ARGUMENT'
+  V14   PASS  calculate({'account_id': 'AC-1002'})  · 기대 'REJECTED:MISSING_ARGUMENT' 실제 'REJECTED:MISSING_ARGUMENT'
+  V15   PASS  get_today({'date': '2027-01-01'})  · 기대 'REJECTED:EXTRA_ARGUMENT' 실제 'REJECTED:EXTRA_ARGUMENT'
+  V16   PASS  get_fx_rate({})  · 기대 'REJECTED:UNKNOWN_TOOL' 실제 'REJECTED:UNKNOWN_TOOL'
+  V17   PASS  NEED_EXACTLY_TWO 는 후보 목록을 싣는다(되묻기 입력)  · 기대 7 실제 7
+
+[R] 경로별 바인딩 — 허용 목록 밖은 스키마를 싣지 않고 실행도 거부
+  R1    PASS  faq · rag · refuse · oos 스키마 0개  · 기대 [0, 0, 0, 0] 실제 [0, 0, 0, 0]
+  R2    PASS  db 8개 · compound 5개  · 기대 (8, ['calculate', 'get_accounts', 'get_loans', 'get_rate', 'get_today']) 실제 (8, ['calculate', 'get_accounts', 'get_loans', 'get_rate', 'get_today'])
+  R3    PASS  faq 에서 get_rate -> 거부  · 기대 'REJECTED:NOT_BOUND' 실제 'REJECTED:NOT_BOUND'
+  R4    PASS  compound 에서 get_transactions -> 거부  · 기대 'REJECTED:NOT_BOUND' 실제 'REJECTED:NOT_BOUND'
+  R5    PASS  db 에서 get_rate -> 실행  · 기대 'ACCEPTED' 실제 'ACCEPTED'
+  R6    PASS  경로 표가 툴 등록부 밖 이름을 담지 않는다  · 기대 [] 실제 []
+
+[S] 툴 반환 PII 스캔 — 5명 × 툴 전종 · 패턴(P) + 실제 값(V)
+  S1    PASS  툴 반환 51건 직렬화 — PII 검출 계  · 기대 0 실제 0
+  S2    PASS  결함 쿼리(account_no 포함) 결과를 스캐너가 잡는가  · 기대 True 실제 True
+
+합계: 75 / 75 기대대로
