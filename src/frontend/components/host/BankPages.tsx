@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, Calculator, ChevronRight, CircleAlert, FileText, Info, Landmark, WalletCards } from 'lucide-react'
-import { accounts, asOf, cofixRates, cofixTime, customers, depositRates, depositTime, disclosure, notices, transactions, won } from '@/lib/banking'
+import { accounts, asOf, cofixRates, cofixTime, customers, depositRates, depositTime, disclosure, fxRates, notices, transactions, won } from '@/lib/banking'
 import { menuGroups, menuItems } from '@/lib/menus'
+import { hostPages } from '@/lib/hostPages'
+import MenuPage from '@/components/host/MenuPage'
 import { Breadcrumb, Button, Heading, Input, NavLink, Select, Table, type Navigate, type OpenAI } from '@/components/ui'
 
 type Props = { path: string; query: URLSearchParams; go: Navigate; openAI: OpenAI; customer: number | null }
@@ -227,13 +229,14 @@ export default function BankPages({ path, query, go, openAI, customer }: Props) 
           selectedNotice ? <><time>{selectedNotice.date}</time><p className="article-copy">{selectedNotice.body}</p>{selectedNotice.source && <Button className="chip source-chip" onClick={() => openAI('source', selectedNotice.source)}><FileText size={17} />관련 약관<ChevronRight size={16} /></Button>}<NavLink className="back-link list-back" to="/news" go={go}><ArrowLeft size={16} />새소식 목록</NavLink></> :
           path === '/news' ? <div className="news-list">{notices.map((item, i) => <NavLink to={`/news/${i + 1}`} go={go} key={item.title}><span>{item.title}</span><time>{item.date}</time></NavLink>)}</div> :
           path === '/branches' || path === '/about' ? <><Heading as="h3">{path === '/branches' ? '교육용 영업점 안내' : '퍼스트뱅크 소개'}</Heading><p className="article-copy">퍼스트뱅크는 교육용 가상 금융기관입니다. 실제 영업점이나 금융 거래 서비스를 운영하지 않습니다.</p><Button variant="outline" onClick={() => openAI('handoff')}>상담원 연결 안내</Button></> :
-          path === '/fx/rates' ? <><Heading as="h3">환율 고시표</Heading><Table headers={['통화', '매매기준율 (원)']} rows={[[ '미국 USD', '1,372.50' ], ['일본 JPY (100엔)', '912.34'], ['유럽연합 EUR', '1,498.20'], ['중국 CNY', '189.45'], ['영국 GBP', '1,742.80'], ['호주 AUD', '902.15']].map(([label, number]) => [label, <span className="number-date">{number} <small>({depositTime} · 1회차)</small></span>])} /><p className="document-note">이 환율은 교육용 모의 값입니다. AI 상담은 환율을 안내하지 않습니다.</p></> :
+          path === '/fx/rates' ? <><Heading as="h3">환율 고시표</Heading><Table headers={['통화', '매매기준율 (원)']} rows={fxRates.map(([label, , number]) => [label, <span className="number-date">{number} <small>({depositTime} · 1회차)</small></span>])} /><p className="document-note">이 환율은 교육용 모의 값입니다. AI 상담은 환율을 안내하지 않습니다.</p></> :
           ['/catalog/all', '/catalog/deposit', '/deposit/products', '/deposit/branch'].includes(path) ? <><Heading as="h3">예금 상품 및 고시 금리</Heading><DepositTable /><Disclosure /><NavLink className="button primary" to="/products" go={go}>상품 정보 비교<ArrowRight size={16} /></NavLink></> :
           path === '/catalog/loan' || path === '/loan/products' ? <><Heading as="h3">신용대출 상품</Heading><Table headers={['상품', '금리 방식', '상환 방식']} rows={['직장인 신용대출', '일반 신용대출'].map((label) => [`퍼스트뱅크 ${label}`, '변동 또는 고정', '만기일시 · 원리금균등'])} /><CofixTable /><Disclosure /></> :
           path === '/catalog/pension' ? <><Heading as="h3">퇴직연금 / IRP</Heading><Table headers={['분류', '안내']} rows={[[ '개인형 IRP', '퇴직금 수령 · 추가 납입 계좌' ], ['확정기여형(DC)', '회사가 가입한 제도의 가입자 안내']]} /></> :
           path === '/transfer/account' ? <MockForm path={path} customer={customer} /> :
+          hostPages[path] ? <MenuPage key={path} blocks={hostPages[path](customer)} customer={customer} go={go} openAI={openAI} /> :
           personalExample ? <Personal path={path} customer={customer} go={go} /> :
-          <p className="empty">준비 중인 메뉴입니다.</p>}
+          <><p className="empty">요청하신 페이지를 찾을 수 없습니다.</p><NavLink className="button primary" to="/" go={go}>홈으로<ArrowRight size={16} /></NavLink></>}
       </section>
     </div>
   </main>

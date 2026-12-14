@@ -22,6 +22,40 @@ export type AgentValue = {
   unavailableReason?: string
 }
 export type Notice = { code: string; text: string; placement?: string }
+
+/**
+ * AB-02 ~ AB-05 구조 카드 — 화면설계서 부속(답변 블록) 2.6절 제안 형태. D-02 확정 전이다(미결 AB-M1).
+ * ★ 카드는 서버가 툴 결과로 만든다. 화면은 요약 텍스트를 파싱해 카드를 만들지 않고, 값을 계산하지도 않는다.
+ */
+export type CardRow = {
+  label: string
+  value: string | null
+  unit?: string | null
+  /** "고시" · "가입 시 확정" 같은 기준 이름. 값 바로 뒤 같은 줄에 붙는다 (REG-037) */
+  basisLabel?: string | null
+  asOf?: string | null
+  /** 값이 없을 때의 사유. 있으면 "확인할 수 없습니다 (사유)" 로 그린다 (T-32 · G-A6 ②) */
+  unavailableReason?: string | null
+}
+export type AnswerCard = {
+  kind: 'detail' | 'list' | 'compare' | 'calc'
+  title: string
+  subtitle?: string | null
+  /** 목록 · 비교 카드의 정렬 기준 문장 (T-07) */
+  sortNote?: string | null
+  groups?: { rows: CardRow[] }[]
+  /** 비교 카드 — 열 머리(사용자가 말한 순서)와 행별 셀 */
+  columns?: string[]
+  compareRows?: { label: string; cells: CardRow[] }[]
+  /** 비교 카드 — 값 종류별 기준시각 행 (최대 3종 · 미결 AB-M5) */
+  basisRows?: { label: string; text: string }[]
+  /** 계산 카드 — 결과 행. 계산식 · 입력값은 groups 에 */
+  result?: CardRow | null
+  /** 계산 카드 하단 근거 조항 표기. 예: [예금 제10조] */
+  sourceLabel?: string | null
+  commonLabel?: string | null
+  sourceTool?: string
+}
 export type Fallback = {
   type: 'search_miss' | 'out_of_scope' | 'refused' | 'killswitch' | 'limit_reached'
   reason?: string
@@ -32,6 +66,8 @@ export type Fallback = {
 export type Reply = {
   text: string
   citations: Citation[]
+  /** 구조 카드 — 한 턴 최대 2장 (답변 블록 1.2절) */
+  cards: AnswerCard[]
   values: AgentValue[]
   notices: Notice[]
   followups: string[]
@@ -46,7 +82,10 @@ export type Reply = {
 export type Turn = { id: number; turnId?: string; question: string; masked: boolean; reply?: Reply }
 export type Session = { id: string; owner: number; time: string; turns: Turn[] }
 
-export const emptyReply = (): Reply => ({ text: '', citations: [], values: [], notices: [], followups: [] })
+export const emptyReply = (): Reply => ({ text: '', citations: [], cards: [], values: [], notices: [], followups: [] })
+
+/** 한 턴에 그리는 카드 수 상한 (답변 블록 1.2절) — 서버가 넘게 보내도 화면은 2장까지만 */
+export const CARD_MAX = 2
 
 /** 폴백 · 에러는 경고 말풍선으로 그린다 (P-06 SCR-003 상태별 화면) */
 export const replyTone = (reply: Reply): 'normal' | 'warning' | 'danger' => {
@@ -58,6 +97,16 @@ export const replyTone = (reply: Reply): 'normal' | 'warning' | 'danger' => {
 /** 출처 칩의 표시 이름. 서버가 `docName` 을 주므로 코드 테이블을 추측하지 않는다 */
 export const citationLabel = (citation: Citation) =>
   `[${citation.docName} ${citation.article}]`
+
+/**
+ * 참고 근거 카드(AB-06)의 조항 표기 — `[예금 제10조]`. 문서명은 서버 `docName`(`예금거래약관`)에서 줄인다.
+ * ★ 문서명 없는 "제10조" 를 만들지 않는다 — 두 약관 모두 제9조가 있다 (REG-022).
+ *   줄일 수 없는 이름이면 원래 이름을 그대로 쓴다.
+ */
+export const citationShort = (citation: Citation) => {
+  const short = citation.docName.replace(/(거래)?약관$/, '')
+  return `[${short || citation.docName} ${citation.article}]`
+}
 
 /** 패널 내장 약관 뷰(SCR-004 픽스처)로 열 수 있는 문서인지. 아니면 `sourceUrl` 로 보낸다 */
 export const localDocOf = (docCode: string): DocCode | null =>
@@ -88,6 +137,7 @@ type Handlers = {
   onMeta?: (data: { turnId?: string; sessionId?: string; killswitch?: boolean }) => void
   onDelta: (text: string) => void
   onCitation?: (citation: Citation) => void
+  onCard?: (card: AnswerCard) => void
   onValue?: (value: AgentValue) => void
   onNotice?: (notice: Notice) => void
   onFollowups?: (items: string[]) => void
@@ -149,6 +199,9 @@ export async function streamChat(
         break
       case 'citation':
         handlers.onCitation?.(payload as unknown as Citation)
+        break
+      case 'card':
+        if (typeof payload.kind === 'string' && typeof payload.title === 'string') handlers.onCard?.(payload as unknown as AnswerCard)
         break
       case 'value':
         handlers.onValue?.(payload as unknown as AgentValue)

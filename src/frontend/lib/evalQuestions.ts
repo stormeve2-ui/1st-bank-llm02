@@ -20,3 +20,17 @@ export const sampleQuestions: SampleQuestion[] = [
   { id: 'KB-09', doc: '대출', article: '제12조 제1항', query: '대출 이자를 한 달 넘게 못 내면 남은 돈을 한꺼번에 갚아야 해요?' },
   { id: 'KB-10', doc: '대출', article: '제13조 제1항', query: '월급이 올랐는데 대출 금리 좀 낮춰 달라고 할 수 있어요?' },
 ]
+
+/**
+ * 복합질문 — `compound` 경로 2단 질의 (P-03 2.4절 INT-016 ~ INT-018 대표 발화)
+ *
+ * 내 계좌를 조회해 상품 코드를 얻고, 그 코드의 약관을 검색해 답하는 질의다.
+ * 위 KB-NN 과 달리 검색 적중률 측정 대상이 아니다 — 경로 분류 · 툴 + 검색 결합을 눈으로 확인하는 용도.
+ */
+export type CompoundQuestion = { id: string; intent: string; query: string }
+
+export const compoundQuestions: CompoundQuestion[] = [
+  { id: 'CQ-01', intent: 'INT-016 중도해지이율', query: '제 정기예금 지금 깨면 이율이 어떻게 돼요?' },
+  { id: 'CQ-02', intent: 'INT-017 중도상환수수료', query: '지금 제 대출 다 갚으면 수수료 얼마예요?' },
+  { id: 'CQ-03', intent: 'INT-018 금리 변동 규칙', query: '다음 달에 제 대출 금리 얼마가 돼요?' },
+]

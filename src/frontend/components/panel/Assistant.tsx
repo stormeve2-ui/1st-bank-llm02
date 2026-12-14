@@ -9,16 +9,17 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleAlert,
-  FileText, Headset, Info, Landmark, List, ListChecks, LockKeyhole, MessageCircle, Plus, Shield, Square,
+  Headset, Info, Landmark, List, ListChecks, LockKeyhole, MessageCircle, Plus, Shield, Sparkles, Square,
   ThumbsDown, ThumbsUp, X,
 } from 'lucide-react'
 import { findArticle, maskInput, pausedText, questions, terms } from '@/lib/banking'
 import {
-  ChatStreamError, citationLabel, emptyReply, fetchSource, joOf, messageOf, replyTone, streamChat,
+  CARD_MAX, ChatStreamError, emptyReply, fetchSource, joOf, messageOf, replyTone, streamChat,
   type Citation, type Reply, type Session, type SourceDoc, type Turn,
 } from '@/lib/chat'
-import { sampleQuestions } from '@/lib/evalQuestions'
+import { compoundQuestions, sampleQuestions } from '@/lib/evalQuestions'
 import { ReplyText } from '@/components/chat/ReplyText'
+import { AnswerCardView, CitationCard } from '@/components/chat/AnswerBlocks'
 import { Button, DemoBadge, Heading, Textarea, type Navigate } from '@/components/ui'
 
 export type AssistantView = 'chat' | 'sessions' | 'source' | 'handoff'
@@ -39,7 +40,6 @@ export default function Assistant({
   const [gate, setGate] = useState(false)
   const [phase, setPhase] = useState<'idle' | 'checking' | 'loading' | 'streaming'>('idle')
   const [stream, setStream] = useState('')
-  const [quote, setQuote] = useState<string>()
   const [highlight, setHighlight] = useState<string>()
   const [feedback, setFeedback] = useState<Record<number, string>>({})
   const [reasons, setReasons] = useState<Record<number, string>>({})
@@ -62,6 +62,7 @@ export default function Assistant({
   const chatPosition = useRef(0)
   const abort = useRef<AbortController | null>(null)
   const job = useRef<{ session: string; turn: number } | null>(null)
+  const pending = useRef<string | null>(null)
   const snapshot = useRef({ open, notify })
   snapshot.current = { open, notify }
   const session = sessions.find((s) => s.id === sessionId && s.owner === customer)
@@ -142,6 +143,24 @@ export default function Assistant({
     requestAnimationFrame(() => composer.current?.focus())
   }
 
+  // 질문 버튼 — 입력창을 거치지 않고 바로 상담을 진행한다.
+  // 고객 미선택이면 send 가 고객 선택 안내를 띄우므로, 질문은 입력창에 남겨 선택 후에 이어 보낼 수 있게 한다.
+  function ask(text: string) {
+    if (customer === null) {
+      setDraft(text)
+      pending.current = text
+    }
+    void send(text)
+  }
+
+  // 고객 미선택 상태에서 누른 질문 버튼은 고객을 고르는 즉시 이어서 전송한다
+  useEffect(() => {
+    if (customer === null || !pending.current) return
+    const text = pending.current
+    pending.current = null
+    void send(text)
+  }, [customer])
+
   function finish(reply: Reply) {
     const current = job.current
     if (!current) return
@@ -179,7 +198,9 @@ export default function Assistant({
     setDraft('')
     setPhase('checking')
 
-    let targetSession = session?.id
+    // SCR-001 고객 선택에서 API-003 으로 만든 세션은 아직 대화 목록에 없다 — 첫 질문은 그 세션을 쓴다.
+    // (여기서 새로 만들면 선택 때 만든 세션은 /chat 에 한 번도 쓰이지 않고 버려진다.) '새 대화'는 sessionId 를 비우므로 새로 만든다
+    let targetSession = session?.id ?? (sessionId && !sessions.some((s) => s.id === sessionId) ? sessionId : undefined)
     if (!targetSession) {
       try {
         targetSession = await ensureSession()
@@ -228,6 +249,7 @@ export default function Assistant({
             setStream(reply.text)
           },
           onCitation: (citation) => reply.citations.push(citation),
+          onCard: (card) => reply.cards.push(card),
           onValue: (value) => reply.values.push(value),
           onNotice: (notice) => reply.notices.push(notice),
           onFollowups: (items) => { reply.followups = items },
@@ -263,7 +285,6 @@ export default function Assistant({
   function newChat() {
     setDraft('')
     setGate(false)
-    setQuote(undefined)
     chatPosition.current = 0
     nearBottom.current = true
     change('chat', '')
@@ -339,7 +360,7 @@ export default function Assistant({
           <Heading as="h3">무엇을 알려 드릴 수 있나요?</Heading>
           <p>예금 · 대출 약관, 내 계좌 정보, 고시 금리를 안내합니다. 가입 · 이체 · 해지 같은 거래와 상품 추천 · 대출 심사는 하지 않습니다.</p>
           <p className="prompt-label">이렇게 물어보세요</p>
-          <div className="prompt-list">{examples.map((item) => <Button disabled={paused || busy} key={item.label} onClick={() => fill(item.text)}><div><small>{item.label}</small><span>{item.text}</span></div><ArrowRight size={16} /></Button>)}</div>
+          <div className="prompt-list">{examples.map((item) => <Button disabled={paused || busy} key={item.label} onClick={() => ask(item.text)}><div><small>{item.label}</small><span>{item.text}</span></div><ArrowRight size={16} /></Button>)}</div>
           {sessionId && !session && <p className="empty">대화를 찾을 수 없습니다.</p>}
         </div> : <div className="conversation" aria-live="polite">
           {turns.map((turn, index) => <div className="turn" key={turn.id}>
@@ -349,48 +370,58 @@ export default function Assistant({
               const tone = replyTone(reply)
               const alert = tone !== 'normal'
               const last = index === turns.length - 1
-              return <>
-                <div className={`answer ${alert ? `alert ${tone}` : ''}`}>
-                  {alert && <CircleAlert size={19} />}
-                  <div>
-                    <ReplyText text={reply.error && !reply.text ? reply.error.message : reply.text} />
-                    {/* 고지는 서버 출구가 붙인 것만 그린다 (P-04 3.3절 · REG-023) */}
-                    {reply.notices.map((notice) => <p className="reply-disclosure" key={notice.code + notice.text}><Info size={14} />{notice.text}</p>)}
-                    {/* `value` 이벤트는 기계 판독용 사본이다 — 숫자와 기준시각은 본문 안에 이미 있다 (REG-037).
-                        다만 툴이 값을 못 찾은 경우는 화면에 드러낸다 (G-A6 ②) */}
-                    {reply.values.filter((value) => value.unavailableReason).map((value) => <p className="reply-disclosure" key={value.label}><CircleAlert size={14} />{value.label}: {value.unavailableReason}</p>)}
-                    {reply.citations.map((citation) => {
-                      const key = `${turn.id}:${citation.docCode}:${citation.article}`
-                      // 미리보기에 화면 픽스처 문장을 쓰지 않는다 — 근거(DB)와 다른 글이 출처처럼 보인다. 원문은 팝업(API-009)
-                      return <div key={key}>
-                        <Button className="chip source-chip" aria-expanded={quote === key} onClick={() => setQuote(quote === key ? undefined : key)}><FileText size={15} />{citationLabel(citation)}<ChevronDown size={14} /></Button>
-                        {quote === key && <div className="source-peek">
-                          <small>{citation.docName}{citation.articleTitle ? ` · ${citation.articleTitle}` : ''}{citation.effectiveDate ? ` · 시행일 ${citation.effectiveDate}` : ''}</small>
-                          <Button className="text-link" onClick={() => openCitation(citation)}>원문 전체 보기 <ArrowRight size={15} /></Button>
-                        </div>}
+              // 답변 블록 1.2절 — 순서 고정: ① 요약(AB-01) → ② 구조 카드(AB-02 ~ 05) → ④ 고지(AB-07) → ⑤ 참고 근거(AB-06)
+              //   → ⑥ 피드백(AB-09) → ⑦ 후속 질문(AB-10). 없는 블록은 건너뛴다. 경로 · 인텐트로 분기하지 않는다.
+              // ★ 고지 · 근거는 카드 안에 넣지 않는다 — 카드를 접거나 넘길 때 함께 사라진다.
+              const notices = reply.notices.map((notice) => <p className="answer-notice" key={notice.code + notice.text}><Info size={15} /><span>{notice.text}</span></p>)
+              return <div className="answer-turn">
+                {!reply.receipt && <div className="assistant-heading" aria-hidden="true"><span className="assistant-avatar"><Sparkles size={16} /></span><div><strong>퍼스트뱅크 AI</strong><small>금융정보 상담</small></div></div>}
+                {alert ? <>
+                  {/* AB-11 안내 블록 — 폴백 · 실패 · 킬 스위치. 요약 · 카드 · 근거 없이 이 블록이 그 턴의 본문이다 */}
+                  <div className={`answer-block alert ${tone}`}>
+                    <CircleAlert size={19} />
+                    <div>
+                      <ReplyText text={reply.error && !reply.text ? reply.error.message : reply.text} />
+                      <div className="reply-buttons">
+                        {reply.error && !paused && <Button variant="outline" onClick={() => send(turn.question)}>다시 시도</Button>}
+                        {reply.fallback?.type === 'refused' && <Button variant="outline" onClick={() => go('/products')}>상품 정보 비교</Button>}
+                        {reply.fallback?.type === 'search_miss' && <Button variant="outline" onClick={() => fill(turn.question)}>질문 다시 쓰기</Button>}
+                        {reply.fallback?.type === 'out_of_scope' && examples.slice(0, 2).map((item) => <Button className="chip" key={item.label} onClick={() => ask(item.text)}>{item.text}</Button>)}
+                        {(reply.fallback?.handoff || reply.error) && <Button variant="outline" onClick={() => handoff(reply.fallback?.reason || '응답 실패')}>상담원 연결</Button>}
                       </div>
-                    })}
-                    {/* 후속 질문도 서버가 보낸 것만 (F-012 · API-002 `followups`) */}
-                    {reply.followups.length > 0 && last && !busy && <div className="followups">{reply.followups.map((label) => <Button key={label} className="chip" onClick={() => fill(label)}>{label}<ArrowRight size={13} /></Button>)}</div>}
-                    {alert && <div className="reply-buttons">
-                      {reply.error && !paused && <Button variant="outline" onClick={() => send(turn.question)}>다시 시도</Button>}
-                      {reply.fallback?.type === 'refused' && <Button variant="outline" onClick={() => go('/products')}>상품 정보 비교</Button>}
-                      {reply.fallback?.type === 'search_miss' && <Button variant="outline" onClick={() => fill(turn.question)}>질문 다시 쓰기</Button>}
-                      {reply.fallback?.type === 'out_of_scope' && examples.slice(0, 2).map((item) => <Button className="chip" key={item.label} onClick={() => fill(item.text)}>{item.text}</Button>)}
-                      {(reply.fallback?.handoff || reply.error) && <Button variant="outline" onClick={() => handoff(reply.fallback?.reason || '응답 실패')}>상담원 연결</Button>}
-                    </div>}
+                    </div>
                   </div>
-                </div>
-                {!alert && !reply.receipt && <>
-                  {/* 피드백은 화면 안에만 남는다. 수집은 API-017 — 증분 3에서 연결한다 */}
-                  <div className="feedback">
-                    <Button aria-label="도움이 됐어요" aria-pressed={feedback[turn.id] === 'up'} onClick={() => setFeedback({ ...feedback, [turn.id]: 'up' })}><ThumbsUp size={15} /></Button>
-                    <Button aria-label="도움이 되지 않았어요" aria-pressed={feedback[turn.id] === 'down'} onClick={() => setFeedback({ ...feedback, [turn.id]: 'down' })}><ThumbsDown size={15} /></Button>
-                    {feedback[turn.id] === 'up' && <small>의견을 남겼습니다.</small>}
-                  </div>
-                  {feedback[turn.id] === 'down' && <div className="reply-buttons">{['답이 틀렸다', '근거가 맞지 않다', '질문과 다른 답이다', '기타'].map((label) => <Button className="chip" key={label} aria-pressed={reasons[turn.id] === label} onClick={() => setReasons({ ...reasons, [turn.id]: label })}>{label}</Button>)}</div>}
+                  {/* 유형 3(거절)은 안내 블록 아래 고지 필수 — 서버가 notice 로 보낸 것만 (P-06 7.1절) */}
+                  {notices}
+                </> : <>
+                  {/* ① AB-01 요약 텍스트 — 배경 없음 · 한 줄 한 사실 */}
+                  <div className="answer summary"><ReplyText text={reply.text} /></div>
+                  {/* ② AB-02 ~ AB-05 구조 카드 — 서버 `card` 이벤트만. 최대 2장 */}
+                  {reply.cards.slice(0, CARD_MAX).map((card, i) => <AnswerCardView card={card} key={`${card.kind}-${card.title}-${i}`} />)}
+                  {/* ④ AB-07 고지 — 서버 출구가 붙인 것만 그린다 (P-04 3.3절 · REG-023) */}
+                  {notices}
+                  {/* `value` 이벤트는 기계 판독용 사본이다 — 숫자와 기준시각은 본문 · 카드 안에 이미 있다 (REG-037).
+                      다만 툴이 값을 못 찾은 경우는 화면에 드러낸다 (G-A6 ②) */}
+                  {reply.values.filter((value) => value.unavailableReason).map((value) => <p className="answer-notice" key={value.label}><CircleAlert size={15} /><span>{value.label}: 확인할 수 없습니다 ({value.unavailableReason})</span></p>)}
+                  {/* ⑤ AB-06 참고 근거 — 답이 실제로 인용한 `citation` 만. 원문은 팝업(API-009) */}
+                  <CitationCard citations={reply.citations} onOpen={openCitation} />
+                  {/* ⑥ AB-09 피드백 — 화면 안에만 남는다. 수집은 API-017 (증분 3) */}
+                  {!reply.receipt && <>
+                    <div className="feedback">
+                      <span>답변이 도움이 되었나요?</span>
+                      <Button aria-label="도움이 됐어요" aria-pressed={feedback[turn.id] === 'up'} onClick={() => setFeedback({ ...feedback, [turn.id]: 'up' })}><ThumbsUp size={15} /></Button>
+                      <Button aria-label="도움이 되지 않았어요" aria-pressed={feedback[turn.id] === 'down'} onClick={() => setFeedback({ ...feedback, [turn.id]: 'down' })}><ThumbsDown size={15} /></Button>
+                      {feedback[turn.id] && <small>의견을 남겨주셔서 감사합니다.</small>}
+                    </div>
+                    {feedback[turn.id] === 'down' && <div className="reply-buttons">{['답이 틀렸다', '근거가 맞지 않다', '질문과 다른 답이다', '기타'].map((label) => <Button className="chip" key={label} aria-pressed={reasons[turn.id] === label} onClick={() => setReasons({ ...reasons, [turn.id]: label })}>{label}</Button>)}</div>}
+                  </>}
                 </>}
-              </>
+                {/* ⑦ AB-10 후속 질문 — 서버가 보낸 것만 · 마지막 턴만 · 세로 목록 (F-012 · API-002 `followups`) */}
+                {reply.followups.length > 0 && last && !busy && <div className="followups">
+                  <p className="followups-title">이런 내용도 궁금하신가요?</p>
+                  {reply.followups.map((label) => <Button key={label} className="followup" onClick={() => ask(label)}><span>{label}</span><ArrowRight size={15} /></Button>)}
+                </div>}
+              </div>
             })() : activeJob && job.current?.turn === turn.id && <div className="answer pending">
               {phase === 'streaming' ? <p aria-hidden="true">{stream}<span className="cursor" /></p> : <div className="typing"><span className="dots" aria-hidden="true"><i /><i /><i /></span><span className="typing-label">{phase === 'checking' ? '질문 확인 중' : '조회 중'}</span></div>}
             </div>}
@@ -444,8 +475,12 @@ export default function Assistant({
             disabled={busy || paused} onClick={() => setSamplesOpen(!samplesOpen)}><ListChecks size={17} /><span>질문샘플<br />모음</span></Button>
           {samplesOpen && <div className="samples-menu" role="menu" aria-label="질문샘플모음">
             <p className="samples-head">질문샘플모음 <small>검색 적중률 측정 질의 {sampleQuestions.length}건</small></p>
-            {sampleQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); fill(item.query) }}>
+            {sampleQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); ask(item.query) }}>
               <small>{item.id} · {item.doc} {item.article}</small><span>{item.query}</span>
+            </Button>)}
+            <p className="samples-head">복합질문 <small>내 계좌 + 약관 2단 질의 {compoundQuestions.length}건</small></p>
+            {compoundQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); ask(item.query) }}>
+              <small>{item.id} · {item.intent}</small><span>{item.query}</span>
             </Button>)}
           </div>}
         </div>

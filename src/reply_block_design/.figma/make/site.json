@@ -1,0 +1,10 @@
+{
+  "description": "답변 블록 템플릿으로 hi-fi 및 프로토타입 페이지를 구성하고, 내용 입력 중 버튼으로 인덱스를 확인해 작업 흐름을 간소화합니다.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

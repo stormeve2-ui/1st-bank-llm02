@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { ArrowRight, ChevronRight, CircleAlert, Headset, LayoutGrid, Menu, MessageCircle, Search, UserRound, X } from 'lucide-react'
+import { ArrowRight, ChevronRight, CircleAlert, LayoutGrid, Menu, MessageCircle, Search, UserRound, X } from 'lucide-react'
 import Assistant, { type AssistantView } from '@/components/panel/Assistant'
 import BankPages, { CustomerSelect, needsCustomer } from '@/components/host/BankPages'
 import Home from '@/components/host/Home'
@@ -17,7 +17,7 @@ import Console from '@/components/host/Console'
 import { customers, indexOfCustomerId, pausedText } from '@/lib/banking'
 import { menuGroups, menuItems } from '@/lib/menus'
 import { ChatStreamError, createSession, messageOf, type Session } from '@/lib/chat'
-import { Button, DemoBadge, Heading, Input, NavLink, type OpenAI } from '@/components/ui'
+import { Button, Heading, Input, NavLink, type OpenAI } from '@/components/ui'
 
 const primaryNav = [
   ['조회', '/inquiry/accounts', 'inquiry'], ['이체', '/transfer/account', 'transfer'],
@@ -221,7 +221,6 @@ export default function HostApp() {
         <div className="utility">
           <div className="container utility-inner">
             <nav aria-label="은행 안내" className="utility-links"><NavLink to="/about" go={go}>은행소개</NavLink><Button onClick={() => openAI('handoff')}>고객센터</Button><NavLink to="/branches" go={go}>영업점 찾기</NavLink></nav>
-            <DemoBadge />
             {!isSelecting && <div className="customer-header"><UserRound size={15} />{customer === null ?
               <NavLink to="/select" go={go}>고객 선택 <ChevronRight size={14} /></NavLink> :
               <><span>{customers[customer].name}님</span><NavLink to="/select" go={go}>변경<ChevronRight size={14} /></NavLink></>}</div>}
@@ -229,10 +228,18 @@ export default function HostApp() {
         </div>
         <div className="container navigation">
           <Button className="mobile-menu" onClick={toggleMenu} aria-expanded={menuOpen} aria-label="전체 메뉴"><Menu size={24} /></Button>
-          <NavLink className="wordmark" to="/" go={go} aria-label="퍼스트뱅크 홈">퍼스트뱅크</NavLink>
+          <NavLink className="wordmark" to="/" go={go} aria-label="퍼스트뱅크 홈">
+            <svg className="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+              <defs><linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="var(--color-primary)" /><stop offset="1" stopColor="var(--color-primary-strong)" /></linearGradient></defs>
+              <rect width="40" height="40" rx="11" fill="url(#brand-grad)" />
+              <path d="M13 29V11h14" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M13 20h9" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" />
+              <circle cx="28" cy="27" r="3" fill="#fff" opacity=".85" />
+            </svg>
+            <span className="brand-text"><b>퍼스트뱅크</b><small>FIRST BANK</small></span>
+          </NavLink>
           <nav className="main-navigation" aria-label="주 메뉴">{primaryNav.map(([label, destination, group]) => <NavLink key={group} to={destination} go={go} aria-current={hostPath.startsWith(`/${group}/`) ? 'page' : undefined}>{label}</NavLink>)}</nav>
           <div className="header-actions">
-            <Button variant="outline" className="connect" onClick={() => openAI('handoff')}><Headset size={17} />상담원 연결</Button>
             <Button ref={searchTrigger} className="header-icon search-trigger" aria-label="검색" aria-expanded={search} onClick={() => { if (menuOpen) closeMenus(); setSearch(!search); setSearchTerm('') }}><Search size={22} /></Button>
             <Button ref={menuTrigger} className="header-icon menu-trigger" aria-label="전체 메뉴" aria-expanded={menuOpen} onClick={toggleMenu}>{menuOpen ? <X size={23} /> : <Menu size={23} />}</Button>
           </div>
