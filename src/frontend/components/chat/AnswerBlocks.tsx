@@ -104,12 +104,14 @@ export function AnswerCardView({ card }: { card: AnswerCard }) {
 
 /**
  * AB-06 참고 근거 카드 — 기본은 접힘. 접혀 있어도 조항 표기는 보인다 (REG-022).
- * 수록 대상은 그 턴의 `citation` 이벤트뿐이다(검색 상위 결과를 싣지 않는다). 최대 3건.
+ * 수록 대상은 그 턴의 `citation` 이벤트뿐이다(검색 상위 결과를 싣지 않는다).
+ * 화면 상한은 두지 않는다 — 서버가 검색 결과(RAG_TOP_K) 안에서 본문이 인용한 것만 보내므로 그 수가 곧 상한이다.
+ * 여기서 자르면 본문의 `[대출 제12조]` 가 카드에 없는 불일치가 생긴다 (답변블록 2.2절 본문 안 출처 표기).
  * 발췌 문장은 `citation` 이벤트에 없으므로 지어내지 않는다 — 원문은 팝업(API-009)으로 연다.
  */
 export function CitationCard({ citations, onOpen }: { citations: Citation[]; onOpen: (citation: Citation) => void }) {
   const [open, setOpen] = useState(false)
-  const items = citations.slice(0, 3)
+  const items = citations
   if (!items.length) return null
   return <section className="citation-card" aria-label="참고 근거">
     <button type="button" className="citation-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -117,8 +119,8 @@ export function CitationCard({ citations, onOpen }: { citations: Citation[]; onO
       <span>{open ? '접기' : '펼치기'} <ChevronDown size={14} className={open ? 'rotate' : undefined} /></span>
     </button>
     {open ? <ol className="citation-items">
-      {items.map((citation, i) => <li className="source-detail" key={`${citation.docCode}:${citation.article}`}>
-        <strong>({i + 1}) {citationShort(citation)}{citation.articleTitle ? ` ${citation.articleTitle}` : ''}</strong>
+      {items.map((citation) => <li className="source-detail" key={`${citation.docCode}:${citation.article}`}>
+        <strong>{citationShort(citation)}{citation.articleTitle ? ` ${citation.articleTitle}` : ''}</strong>
         <small>{citation.docName}(모의){citation.effectiveDate ? ` · 시행일 ${citation.effectiveDate}` : ''}</small>
         <Button className="text-link" onClick={() => onOpen(citation)}>원문 전체 보기 <ChevronRight size={13} /></Button>
       </li>)}

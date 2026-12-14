@@ -165,14 +165,12 @@ export default function HostApp() {
     setLocation(next)
   }
 
-  function fromPanelSelect() {
-    selectReturn.current = '/?ai=open'
-    setLocation(new URL('/select', BASE))
-    window.scrollTo(0, 0)
-  }
-
-  /** SCR-001 에서 고객을 확정한다. 주체는 API-003 이 서버 세션에 적는다 — 실패하면 선택도 성립하지 않는다 */
-  async function confirmCustomer(index: number, selectedId: string) {
+  /**
+   * 고객을 확정한다. 주체는 API-003 이 서버 세션에 적는다 — 실패하면 선택도 성립하지 않는다.
+   * `inPanel` — AI 상담 패널(S0 안내 블록)에서 고른 경우. 호스트 화면을 옮기지 않고 패널에 머문다.
+   *   URL 의 `s` 는 지운다: 고객 미선택 때 남은 세션 ID 가 새 세션(activeId)을 가리면 "대화를 찾을 수 없습니다"가 된다.
+   */
+  async function confirmCustomer(index: number, selectedId: string, inPanel = false) {
     try {
       const data = await createSession(selectedId)
       const resolved = indexOfCustomerId(data?.subject?.customerId ?? selectedId) ?? index
@@ -180,8 +178,14 @@ export default function HostApp() {
       setCustomer(resolved)
       setCustomerId(data?.subject?.customerId ?? selectedId)
       if (data?.sessionId) setActiveId(data.sessionId)
-      setLocation(new URL(selectReturn.current, BASE))
-      window.scrollTo(0, 0)
+      if (inPanel) {
+        const next = currentUrl()
+        next.searchParams.delete('s')
+        setLocation(next, true)
+      } else {
+        setLocation(new URL(selectReturn.current, BASE))
+        window.scrollTo(0, 0)
+      }
       return null
     } catch (cause) {
       return cause instanceof ChatStreamError ? cause.message : messageOf('INTERNAL_ERROR')
@@ -272,6 +276,6 @@ export default function HostApp() {
     </Button>}
     {open && modalViewport && <div className="ai-scrim" onClick={closeAI} aria-hidden="true" />}
     <Assistant open={open} view={view} sourceKey={sourceKey} sessionId={sessionId} customer={customer} paused={paused} sessions={sessions} setSessions={setSessions}
-      change={change} close={closeAI} go={go} choose={fromPanelSelect} notify={() => setUnread(true)} ensureSession={ensureSession} />
+      change={change} close={closeAI} go={go} choose={(index, selectedId) => confirmCustomer(index, selectedId, true)} notify={() => setUnread(true)} ensureSession={ensureSession} />
   </div>
 }

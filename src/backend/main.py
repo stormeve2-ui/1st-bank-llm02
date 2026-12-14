@@ -698,6 +698,63 @@ def doc_name_of(doc_id: str) -> str:
     return doc_id[len("약관_"):] + "약관" if doc_id.startswith("약관_") else doc_id
 
 
+# ---------------------------------------------------------------------------
+# 되묻기 선택지 (AB-08 칩 · `clarify` 이벤트) — [SKIP] 2026-12-15 사용자 지시로 D-15 전에 선행
+#
+#   system.md "되묻기" 절: 되물을 때 마지막 줄에 `[선택지] A | B | C` 를 쓴다.
+#   서버는 그 줄을 delta 로 흘리지 않고 떼어 내 `clarify` 이벤트 { options } 로 보낸다.
+#   화면은 본문을 파싱하지 않는다 — 선택지는 이벤트로만 받는다(답변블록 AB-M1).
+# ★ 되묻기 판단은 아직 LLM 이 한다(확률적). D-15 N-05 가 결정적으로 정하면 이 필터는 N-05 출력으로 바뀐다.
+# ---------------------------------------------------------------------------
+CLARIFY_MARK = "[선택지]"
+CLARIFY_MAX = 4
+
+
+def _chain(first: str, rest):
+    """당겨 본 첫 조각 + 나머지 스트림. 빈 조각은 건너뛴다."""
+    if first:
+        yield first
+    for piece in rest:
+        if piece:
+            yield piece
+
+
+class ClarifyFilter:
+    """스트림 조각에서 `[선택지]` 줄을 걸러 낸다. 그 줄이 될 수 있는 미완성 줄은 줄이 끝날 때까지 붙잡는다."""
+
+    def __init__(self) -> None:
+        self.line = ""          # 아직 줄바꿈을 못 만난 마지막 줄
+        self.options: list[str] = []
+
+    def _take(self, line: str) -> bool:
+        body = line.strip()
+        if not body.startswith(CLARIFY_MARK):
+            return False
+        items = [x.strip() for x in body[len(CLARIFY_MARK):].split("|")]
+        self.options = [x for x in dict.fromkeys(items) if x][:CLARIFY_MAX]
+        return True
+
+    def _maybe_mark(self, text: str) -> bool:
+        head = text.lstrip()
+        return CLARIFY_MARK.startswith(head) or head.startswith(CLARIFY_MARK)
+
+    def feed(self, piece: str) -> str:
+        out = ""
+        self.line += piece
+        while "\n" in self.line:
+            line, self.line = self.line.split("\n", 1)
+            if not self._take(line):
+                out += line + "\n"
+        if self.line and not self._maybe_mark(self.line):
+            out += self.line
+            self.line = ""
+        return out
+
+    def flush(self) -> str:
+        rest, self.line = self.line, ""
+        return "" if self._take(rest) else rest
+
+
 def cited_hits(answer: str, hits: list) -> list:
     """답변 본문이 **실제로 인용한** 조각만 고른다 (D-02 F-010 · 출처 귀속).
 
@@ -828,16 +885,20 @@ def chat(body: ChatRequest, request: Request):
 
         truncated = False
         answer: list[str] = []
+        clarify = ClarifyFilter()
         try:
-            if first_piece:
-                # ★ 증분 1 은 제공자 조각을 그대로 흘린다. 출구 검사를 통과한 세그먼트 단위로 끊는 규칙은
-                #   D-12 가 정한다(D-02 미결 A-1). 증분 3 에서 이 지점에 검사가 들어간다.
-                answer.append(first_piece)
-                yield _sse("delta", {"text": first_piece})
-            for piece in stream:
-                if piece:
-                    answer.append(piece)
-                    yield _sse("delta", {"text": piece})
+            # ★ 증분 1 은 제공자 조각을 그대로 흘린다. 출구 검사를 통과한 세그먼트 단위로 끊는 규칙은
+            #   D-12 가 정한다(D-02 미결 A-1). 증분 3 에서 이 지점에 검사가 들어간다.
+            #   지금 거르는 것은 되묻기 선택지 줄 하나뿐이다.
+            for piece in _chain(first_piece, stream):
+                text = clarify.feed(piece)
+                if text:
+                    answer.append(text)
+                    yield _sse("delta", {"text": text})
+            text = clarify.flush()
+            if text:
+                answer.append(text)
+                yield _sse("delta", {"text": text})
         except llm.LLMError as e:
             print(f"[chat] stream broken: {e}", flush=True)
             yield _sse("error", {"code": "PROVIDER_UNAVAILABLE", "message": "답변이 중간에 끊겼습니다. 다시 시도해 주세요."})
@@ -852,6 +913,10 @@ def chat(body: ChatRequest, request: Request):
         )
         for h in cited:
             yield _sse("citation", citation_of(h))
+
+        if clarify.options:
+            print(f"[chat] clarify options={len(clarify.options)}", flush=True)
+            yield _sse("clarify", {"options": clarify.options})
 
         yield _sse(
             "done",

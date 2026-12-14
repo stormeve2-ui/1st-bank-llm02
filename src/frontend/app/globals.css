@@ -316,6 +316,9 @@ a.more:hover { color: var(--color-primary); }
 .composer .samples-item.button { width: 100%; height: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px; border-radius: var(--radius-sm); text-align: left; }
 .samples-item.button:hover, .samples-item.button:focus-visible { background: var(--color-primary-soft); }
 .samples-item small { font-size: var(--type-caption); color: var(--color-text-secondary); }
+/* 되묻기 확인 — 기대 동작. 되물어야 하는 것(ask)만 색을 달리해 '바로 답함'과 구분한다 */
+.samples-item .samples-expect { margin-top: 2px; }
+.samples-item .samples-expect.ask { color: var(--color-primary); }
 .samples-item span { font-size: var(--type-body); color: var(--color-text); line-height: 1.4; }
 .ai-welcome, .assistant-document { padding: var(--space-lg) var(--space-md); }
 .welcome-icon { display: inline-grid; place-items: center; width: 48px; height: 48px; margin-bottom: var(--space-md); border-radius: var(--radius-md); color: var(--color-primary); background: var(--color-primary-soft); }
@@ -460,7 +463,14 @@ a.more:hover { color: var(--color-primary); }
 .alert.warning { background: var(--color-warning-bg); color: var(--color-warning); border-left-color: var(--color-warning); }
 .assistant > .alert { font-size: var(--type-small); border-radius: 0; }
 .customer-gate { margin: 0 var(--space-md) var(--space-md); }
+.ai-welcome .customer-gate { margin: var(--space-lg) 0 0; }
+.ai-welcome .customer-gate p { margin-top: 2px; color: inherit; }
 .customer-gate .button { margin-top: var(--space-sm); }
+/* S0 안내 블록 안의 고객 선택 — 패널 폭(약 380px)에서는 보유 요약을 이름 아래로 내린다 */
+.customer-picker.compact { margin-top: var(--space-sm); }
+.customer-picker.compact label { flex-wrap: wrap; padding: var(--space-sm) var(--space-md); background: var(--color-surface); }
+.customer-picker.compact label span { margin-left: 0; flex-basis: 100%; padding-left: 24px; font-size: var(--type-small); }
+.customer-picker.compact .button { margin-top: var(--space-sm); width: 100%; }
 .jump-response { position: absolute; bottom: 100px; left: 50%; translate: -50%; box-shadow: var(--shadow-md); }
 .assistant-document .back-link { margin-bottom: var(--space-md); }
 .view-title, .article-nav { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); }
@@ -522,7 +532,7 @@ a.more:hover { color: var(--color-primary); }
 .table-overflow td[data-align='center'] { text-align: center; }
 .table-overflow td[data-align='left'] { text-align: left; }
 .table-overflow td { color: var(--color-text-body); font-size: var(--type-body); }
-.table-overflow input, .selection input { accent-color: var(--color-primary); }
+.table-overflow input, .customer-picker input { accent-color: var(--color-primary); }
 .number-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .number-date small { color: var(--color-text-secondary); font-size: var(--type-caption); }
 .document-note { font-size: var(--type-small); color: var(--color-text-secondary); line-height: 1.6; margin-block: var(--space-md); display: flex; align-items: start; gap: var(--space-xs); }
@@ -534,11 +544,11 @@ a.more:hover { color: var(--color-primary); }
 .selection { max-width: 550px; margin: var(--space-md) auto 0; padding: var(--space-xl); text-align: center; }
 .selection h1 { font-size: var(--type-h1); margin-top: var(--space-md); font-weight: 760; letter-spacing: -.04em; }
 .selection p { color: var(--color-text-secondary); font-size: var(--type-body); margin: var(--space-sm) 0 var(--space-lg); word-break: keep-all; }
-.selection fieldset { display: grid; gap: var(--space-sm); min-width: 0; }
-.selection label { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-md); text-align: left; border: 1px solid var(--color-edge); border-radius: var(--radius-md); font-size: var(--type-body); cursor: pointer; }
-.selection label.selected { border-color: var(--color-primary); background: var(--color-primary-soft); }
-.selection label span { margin-left: auto; color: var(--color-text-secondary); }
-.selection .button { margin-top: var(--space-md); min-height: 44px; width: 100%; }
+.customer-picker fieldset { display: grid; gap: var(--space-sm); min-width: 0; }
+.customer-picker label { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-md); text-align: left; border: 1px solid var(--color-edge); border-radius: var(--radius-md); font-size: var(--type-body); cursor: pointer; }
+.customer-picker label.selected { border-color: var(--color-primary); background: var(--color-primary-soft); }
+.customer-picker label span { margin-left: auto; color: var(--color-text-secondary); }
+.customer-picker .button { margin-top: var(--space-md); min-height: 44px; width: 100%; }
 .selection .text-link { margin-top: var(--space-md); font-size: var(--type-body); }
 .card-toolbar, .bank-form { display: flex; align-items: end; gap: var(--space-md); flex-wrap: wrap; }
 .card-toolbar { justify-content: space-between; }
@@ -665,3 +675,10 @@ a.more:hover { color: var(--color-primary); }
   .page-banner h1 { font-size: var(--type-h1); }
   .metric-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* AB-08 되묻기 칩 — 요약 바로 아래 · 가로 나열 · 선택 상태 표시 (답변블록 2.9절). 후속 질문(AB-10 세로 목록)과 형태로 구분 */
+.clarify-chips { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-sm); }
+.clarify-chips .clarify-chip { min-height: 36px; padding: 6px 14px; border: 1px solid var(--color-primary); border-radius: 999px; background: var(--color-surface); color: var(--color-primary); font-size: var(--type-body); font-weight: 600; }
+.clarify-chips .clarify-chip:hover:not(:disabled) { background: var(--color-primary-soft); }
+.clarify-chips .clarify-chip[aria-pressed="true"] { background: var(--color-primary); color: #fff; }
+.clarify-chips .clarify-chip:disabled:not([aria-pressed="true"]) { opacity: .45; cursor: default; }

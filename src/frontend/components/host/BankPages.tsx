@@ -6,6 +6,7 @@ import { accounts, asOf, cofixRates, cofixTime, customers, depositRates, deposit
 import { menuGroups, menuItems } from '@/lib/menus'
 import { hostPages } from '@/lib/hostPages'
 import MenuPage from '@/components/host/MenuPage'
+import CustomerPicker from '@/components/CustomerPicker'
 import { Breadcrumb, Button, Heading, Input, NavLink, Select, Table, type Navigate, type OpenAI } from '@/components/ui'
 
 type Props = { path: string; query: URLSearchParams; go: Navigate; openAI: OpenAI; customer: number | null }
@@ -15,7 +16,7 @@ export function needsCustomer(path: string) {
 }
 
 /**
- * SCR-001 고객 선택 — 목록은 **API-006 `/customers`** 에서 온다.
+ * SCR-001 고객 선택 — 목록 · 확정은 공용 CustomerPicker (AI 상담 패널 S0 안내 블록과 같은 것). 목록은 **API-006 `/customers`** 에서 온다.
  * 코드 상수 목록으로 대체하지 않는다: 그러면 D-08 DB 연결의 확인 지점이 사라진다 (D-02 API-006 주석).
  * 증분 1에서는 `DATABASE_URL` 미설정으로 500이 정상이며, 그 상태를 화면에 그대로 드러낸다.
  */
@@ -24,62 +25,13 @@ export function CustomerSelect({ customer, choose, go }: {
   choose: (index: number, customerId: string) => Promise<string | null>
   go: Navigate
 }) {
-  const [items, setItems] = useState<{ customerId: string; name: string; holdingsSummary?: string }[] | null>(null)
-  const [loadError, setLoadError] = useState<string>()
-  const [selected, setSelected] = useState<number | null>(customer)
-  const [pending, setPending] = useState(false)
-  const [sessionError, setSessionError] = useState<string>()
-
-  useEffect(() => {
-    let live = true
-    fetch('/api/customers')
-      .then(async (response) => {
-        const payload = await response.json().catch(() => null)
-        if (!live) return
-        if (!response.ok) {
-          setLoadError(payload?.error?.message || `고객 목록을 불러오지 못했습니다 (${payload?.error?.code || response.status}).`)
-          return
-        }
-        setItems(payload?.data?.items ?? [])
-      })
-      .catch(() => { if (live) setLoadError('에이전트 서버에 연결하지 못했습니다.') })
-    return () => { live = false }
-  }, [])
-
-  const list = items ?? []
   return <main id="main" className="container select-page">
     <NavLink to="/" go={go} className="back-link"><ArrowLeft size={17} />홈으로</NavLink>
     <section className="panel selection">
       <span className="tile-icon"><WalletCards size={25} /></span>
       <Heading as="h1">상담할 고객을 선택하세요</Heading>
       <p>교육용 합성 고객이며 실제 본인확인이 아닙니다.</p>
-      {loadError ? <>
-        <div className="alert danger"><CircleAlert size={18} /><div>
-          <strong>고객 목록을 불러오지 못했습니다.</strong>
-          <p>{loadError}</p>
-        </div></div>
-        <p className="context-note">고객 목록은 서버(API-006)에서 옵니다. 화면에 모의 목록을 넣어 두지 않습니다.</p>
-      </> : items === null ? <p className="context-note">고객 목록을 불러오고 있습니다.</p> :
-      !list.length ? <p className="empty">선택할 수 있는 고객이 없습니다.</p> :
-      <form onSubmit={async (e) => {
-        e.preventDefault()
-        if (selected === null || pending) return
-        setPending(true)
-        setSessionError(undefined)
-        const failure = await choose(selected, list[selected].customerId)
-        setPending(false)
-        if (failure) setSessionError(failure)
-      }}>
-        <fieldset disabled={pending}><legend className="sr-only">모의 고객</legend>{list.map((item, i) =>
-          <label key={item.customerId} className={selected === i ? 'selected' : ''}>
-            <Input type="radio" name="customer" checked={selected === i} onChange={() => setSelected(i)} />
-            <strong>{item.name}</strong><span>보유: {item.holdingsSummary || '—'}</span>
-          </label>)}</fieldset>
-        {sessionError && <div className="alert danger"><CircleAlert size={18} /><p>{sessionError}</p></div>}
-        <Button type="submit" variant="primary" disabled={selected === null || pending}>
-          {pending ? '상담 세션을 만들고 있습니다' : <>선택한 고객으로 상담 시작 <ArrowRight size={16} /></>}
-        </Button>
-      </form>}
+      <CustomerPicker customer={customer} choose={choose} />
       <NavLink to="/" go={go} className="text-link">나중에 하기</NavLink>
     </section>
   </main>

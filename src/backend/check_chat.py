@@ -347,6 +347,34 @@ record(
 )
 
 
+# 되묻기 선택지 (AB-08 · `clarify` 이벤트) — 양방향: (a) 선택지 줄 -> 이벤트 · 본문에서 빠짐 (b) 선택지 없는 답 -> 이벤트 0건
+def clarify_for(pieces: list[str]) -> tuple[str, list[dict], list[str]]:
+    def fixed_stream(messages, system=None):
+        yield from pieces
+
+    llm.stream = fixed_stream
+    main.retrieve = lambda message: []
+    with client.stream("POST", "/chat", json={"message": "확인", "sessionId": session_id}) as response:
+        got = read_stream(response)
+    text = "".join(json.loads(x)["text"] for x in got["events"].get("delta", []))
+    return text, [json.loads(x) for x in got["events"].get("clarify", [])], got["order"]
+
+
+text, ev, order = clarify_for(["어떤 항목을 말씀하시나요?\n[선", "택지] 대출 잔액 | 정기예금 만기"])
+record(
+    "(a) 되묻기 선택지 줄 -> clarify 1건 · 본문에서 빠진다 (조각이 표식 중간에서 끊겨도)",
+    ev == [{"options": ["대출 잔액", "정기예금 만기"]}] and "[선택지]" not in text and "선" not in text.replace("선택", "")
+    and order[-2:] == ["clarify", "done"],
+    f"text={text!r} · clarify={ev} · 순서 {' -> '.join(order)}",
+)
+text, ev, _ = clarify_for(["대출 잔액은 확인할 수 없습니다 [FB-LOAN-2026 제9조].\n", "[참고] 영업점에 문의하세요."])
+record(
+    "(b) 선택지 없는 답 -> clarify 0건 · 대괄호 문장은 그대로",
+    ev == [] and text.endswith("[참고] 영업점에 문의하세요.") and "[FB-LOAN-2026 제9조]" in text,
+    f"text={text!r} · clarify={ev}",
+)
+
+
 def failing_retrieve(message):
     raise main.RetrievalError("확인용 강제 실패")
 

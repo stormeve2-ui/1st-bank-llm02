@@ -71,6 +71,8 @@ export type Reply = {
   values: AgentValue[]
   notices: Notice[]
   followups: string[]
+  /** 되묻기 선택지 — `clarify` 이벤트. 있으면 이 턴은 S4(되묻기)다: 요약 + AB-08 칩만 그린다 */
+  clarify?: string[]
   fallback?: Fallback
   /** 스트림이 끊긴 경우. 화면에 재시도 · 상담원 연결을 낸다 */
   error?: { code: string; message: string }
@@ -141,6 +143,7 @@ type Handlers = {
   onValue?: (value: AgentValue) => void
   onNotice?: (notice: Notice) => void
   onFollowups?: (items: string[]) => void
+  onClarify?: (options: string[]) => void
   onFallback?: (fallback: Fallback) => void
   onDone?: (data: { firstTokenMs?: number; totalMs?: number; truncated?: boolean }) => void
 }
@@ -211,6 +214,9 @@ export async function streamChat(
         break
       case 'followups':
         handlers.onFollowups?.(Array.isArray(payload.items) ? payload.items : [])
+        break
+      case 'clarify':
+        handlers.onClarify?.(Array.isArray(payload.options) ? payload.options : [])
         break
       case 'fallback':
         handlers.onFallback?.(payload as unknown as Fallback)

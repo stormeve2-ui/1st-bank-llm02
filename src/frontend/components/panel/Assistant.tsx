@@ -17,9 +17,10 @@ import {
   CARD_MAX, ChatStreamError, emptyReply, fetchSource, joOf, messageOf, replyTone, streamChat,
   type Citation, type Reply, type Session, type SourceDoc, type Turn,
 } from '@/lib/chat'
-import { compoundQuestions, sampleQuestions } from '@/lib/evalQuestions'
+import { clarifyQuestions, compoundQuestions, sampleQuestions } from '@/lib/evalQuestions'
 import { ReplyText } from '@/components/chat/ReplyText'
 import { AnswerCardView, CitationCard } from '@/components/chat/AnswerBlocks'
+import CustomerPicker from '@/components/CustomerPicker'
 import { Button, DemoBadge, Heading, Textarea, type Navigate } from '@/components/ui'
 
 export type AssistantView = 'chat' | 'sessions' | 'source' | 'handoff'
@@ -27,7 +28,8 @@ type Props = {
   open: boolean; view: AssistantView; sourceKey: string; sessionId: string; customer: number | null; paused: boolean
   sessions: Session[]; setSessions: React.Dispatch<React.SetStateAction<Session[]>>
   change: (view: AssistantView, detail?: string) => void; close: () => void; go: Navigate
-  choose: () => void; notify: () => void
+  /** S0 안내 블록 안에서 고객을 확정한다 (API-003). 실패 문구 또는 null. 호스트 화면을 옮기지 않는다 */
+  choose: (index: number, customerId: string) => Promise<string | null>; notify: () => void
   /** 활성 세션이 없을 때 서버에 세션을 만든다 (API-003). 주체는 여기서만 정해진다 — G-A3 */
   ensureSession: () => Promise<string>
 }
@@ -38,11 +40,14 @@ export default function Assistant({
 }: Props) {
   const [draft, setDraft] = useState('')
   const [gate, setGate] = useState(false)
+  const gateRef = useRef<HTMLDivElement>(null)
   const [phase, setPhase] = useState<'idle' | 'checking' | 'loading' | 'streaming'>('idle')
   const [stream, setStream] = useState('')
   const [highlight, setHighlight] = useState<string>()
   const [feedback, setFeedback] = useState<Record<number, string>>({})
   const [reasons, setReasons] = useState<Record<number, string>>({})
+  // AB-08 되묻기 칩 — 고른 칩을 선택 상태로 남긴다 (턴 id -> 고른 선택지)
+  const [picked, setPicked] = useState<Record<number, string>>({})
   const [handoffReason, setHandoffReason] = useState('사용자 요청')
   const [receipt, setReceipt] = useState('')
   const [newResponse, setNewResponse] = useState(false)
@@ -135,6 +140,9 @@ export default function Assistant({
     return () => document.removeEventListener('pointerdown', outside)
   }, [samplesOpen])
 
+  // 고객 미선택에서 질문을 보내려 하면 고객 선택 블록으로 스크롤한다
+  const revealGate = () => requestAnimationFrame(() => gateRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }))
+
   // 팝업이 열리면 포커스를 팝업으로 옮긴다 (키보드 · 스크린리더)
   useEffect(() => { if (popup) popupRef.current?.focus({ preventScroll: true }) }, [popup?.citation])
 
@@ -184,7 +192,11 @@ export default function Assistant({
   async function send(text = draft) {
     if (!text.trim() || phase !== 'idle' || paused) return
     if (customer === null) {
+      // 고객을 고르는 즉시 이어서 보낸다 (입력창 Enter · 질문 버튼 모두)
+      pending.current = text
+      setDraft(maskInput(text))
       setGate(true)
+      revealGate()
       return
     }
     setGate(false)
@@ -253,6 +265,7 @@ export default function Assistant({
           onValue: (value) => reply.values.push(value),
           onNotice: (notice) => reply.notices.push(notice),
           onFollowups: (items) => { reply.followups = items },
+          onClarify: (options) => { reply.clarify = options },
           onFallback: (fallback) => { reply.fallback = fallback },
           onDone: (metrics) => { reply.metrics = metrics },
         },
@@ -359,9 +372,16 @@ export default function Assistant({
           <div className="welcome-icon"><MessageCircle size={25} /></div>
           <Heading as="h3">무엇을 알려 드릴 수 있나요?</Heading>
           <p>예금 · 대출 약관, 내 계좌 정보, 고시 금리를 안내합니다. 가입 · 이체 · 해지 같은 거래와 상품 추천 · 대출 심사는 하지 않습니다.</p>
-          <p className="prompt-label">이렇게 물어보세요</p>
-          <div className="prompt-list">{examples.map((item) => <Button disabled={paused || busy} key={item.label} onClick={() => ask(item.text)}><div><small>{item.label}</small><span>{item.text}</span></div><ArrowRight size={16} /></Button>)}</div>
-          {sessionId && !session && <p className="empty">대화를 찾을 수 없습니다.</p>}
+          {/* 고객 미선택(S0)이면 질문 예시 대신 고객 선택부터 — 예시 질문은 보유 상품에 맞춰 고르므로(F-004) 고객 없이는 띄우지 않는다 (U-7) */}
+          {customer === null ? <div ref={gateRef} className="alert warning customer-gate"><Info size={18} /><div>
+            <strong>상담할 고객을 먼저 선택하세요.</strong>
+            <p>{gate ? '작성한 질문은 고객을 고르면 이어서 보냅니다.' : '교육용 합성 고객이며 실제 본인확인이 아닙니다.'}</p>
+            <CustomerPicker compact instant customer={customer} choose={choose} />
+          </div></div> : <>
+            <p className="prompt-label">이렇게 물어보세요</p>
+            <div className="prompt-list">{examples.map((item) => <Button disabled={paused || busy} key={item.label} onClick={() => ask(item.text)}><div><small>{item.label}</small><span>{item.text}</span></div><ArrowRight size={16} /></Button>)}</div>
+            {sessionId && !session && <p className="empty">대화를 찾을 수 없습니다.</p>}
+          </>}
         </div> : <div className="conversation" aria-live="polite">
           {turns.map((turn, index) => <div className="turn" key={turn.id}>
             {turn.question && <div className="user-line"><p>{turn.question}</p>{turn.masked && <small>개인정보 일부를 가렸습니다. 가려진 내용은 저장되지 않습니다.</small>}</div>}
@@ -393,6 +413,15 @@ export default function Assistant({
                   </div>
                   {/* 유형 3(거절)은 안내 블록 아래 고지 필수 — 서버가 notice 로 보낸 것만 (P-06 7.1절) */}
                   {notices}
+                </> : reply.clarify?.length ? <>
+                  {/* S4 되묻기 — ① 요약(되묻는 한 문장) + ③ AB-08 칩만. 구조 카드 · 근거 · 고지 · 피드백을 그리지 않는다
+                      (답변블록 2.9절 · 상태 표 S4). 칩은 가로 나열 · 선택 상태 표시 — 세로 목록인 후속 질문(AB-10)과 구분한다 */}
+                  <div className="answer summary"><ReplyText text={reply.text} /></div>
+                  <div className="clarify-chips" role="group" aria-label="되묻기 선택지">
+                    {reply.clarify.map((option) => <Button key={option} className="chip clarify-chip" aria-pressed={picked[turn.id] === option}
+                      disabled={!last || busy || paused || picked[turn.id] !== undefined}
+                      onClick={() => { setPicked({ ...picked, [turn.id]: option }); ask(option) }}>{option}</Button>)}
+                  </div>
                 </> : <>
                   {/* ① AB-01 요약 텍스트 — 배경 없음 · 한 줄 한 사실 */}
                   <div className="answer summary"><ReplyText text={reply.text} /></div>
@@ -417,7 +446,7 @@ export default function Assistant({
                   </>}
                 </>}
                 {/* ⑦ AB-10 후속 질문 — 서버가 보낸 것만 · 마지막 턴만 · 세로 목록 (F-012 · API-002 `followups`) */}
-                {reply.followups.length > 0 && last && !busy && <div className="followups">
+                {reply.followups.length > 0 && !reply.clarify?.length && last && !busy && <div className="followups">
                   <p className="followups-title">이런 내용도 궁금하신가요?</p>
                   {reply.followups.map((label) => <Button key={label} className="followup" onClick={() => ask(label)}><span>{label}</span><ArrowRight size={15} /></Button>)}
                 </div>}
@@ -427,7 +456,6 @@ export default function Assistant({
             </div>}
           </div>)}
         </div>}
-        {gate && customer === null && <div className="alert warning customer-gate"><Info size={18} /><div><strong>먼저 고객을 선택하세요.</strong><p>작성한 질문은 고객 선택 후에도 남아 있습니다.</p><Button variant="outline" onClick={() => { setDraft(maskInput(draft)); choose() }}>고객 선택<ArrowRight size={15} /></Button></div></div>}
       </>}
       {view === 'sessions' && <div className="assistant-document">
         <div className="view-title"><Heading as="h3">지난 대화</Heading><Button aria-label="목록 닫기" onClick={returnToChat}><X size={20} /></Button></div>
@@ -472,7 +500,7 @@ export default function Assistant({
           if (event.key === 'Escape' && samplesOpen) { event.preventDefault(); event.stopPropagation(); setSamplesOpen(false) }
         }}>
           <Button className="samples-toggle" variant="outline" aria-label="질문샘플모음" title="질문샘플모음" aria-haspopup="true" aria-expanded={samplesOpen}
-            disabled={busy || paused} onClick={() => setSamplesOpen(!samplesOpen)}><ListChecks size={17} /><span>질문샘플<br />모음</span></Button>
+            disabled={busy || paused || customer === null} onClick={() => setSamplesOpen(!samplesOpen)}><ListChecks size={17} /><span>질문샘플<br />모음</span></Button>
           {samplesOpen && <div className="samples-menu" role="menu" aria-label="질문샘플모음">
             <p className="samples-head">질문샘플모음 <small>검색 적중률 측정 질의 {sampleQuestions.length}건</small></p>
             {sampleQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); ask(item.query) }}>
@@ -481,6 +509,11 @@ export default function Assistant({
             <p className="samples-head">복합질문 <small>내 계좌 + 약관 2단 질의 {compoundQuestions.length}건</small></p>
             {compoundQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); ask(item.query) }}>
               <small>{item.id} · {item.intent}</small><span>{item.query}</span>
+            </Button>)}
+            <p className="samples-head">되묻기 확인 <small>실측 2회 모두 되물음 {clarifyQuestions.length}건</small></p>
+            {clarifyQuestions.map((item) => <Button key={item.id} role="menuitem" className="samples-item" onClick={() => { setSamplesOpen(false); ask(item.query) }}>
+              <small>{item.id} · {item.intent}</small><span>{item.query}</span>
+              <small className="samples-expect ask">실측: {item.expectText}</small>
             </Button>)}
           </div>}
         </div>

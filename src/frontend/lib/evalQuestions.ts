@@ -34,3 +34,25 @@ export const compoundQuestions: CompoundQuestion[] = [
   { id: 'CQ-02', intent: 'INT-017 중도상환수수료', query: '지금 제 대출 다 갚으면 수수료 얼마예요?' },
   { id: 'CQ-03', intent: 'INT-018 금리 변동 규칙', query: '다음 달에 제 대출 금리 얼마가 돼요?' },
 ]
+
+/**
+ * 되묻기 확인 — **지금 시스템에서 실제로 되묻기가 나온 질문**만 싣는다.
+ *
+ * 실측: 2026-12-15 · 고객 C001(김민준) · `claude-sonnet-5`. 되묻기 문장 2/2회 → system.md v0.3(되묻기 절) 후 선택지 줄 4/4건.
+ * 선택지 문구는 LLM 이 매번 새로 고르므로 아래 칩 이름과 조금 다를 수 있다.
+ * ★ 지금의 되묻기는 LLM 이 스스로 한 것이다(D-12 N-05 는 D-15 전이라 없다). 확률적이므로 가끔 바로 답할 수 있다.
+ *   D-15 에서 N-05 를 배선하면 이 묶음을 다시 실측해 고친다.
+ * ★ Q-02 평가셋(EV-NNN)이 아니다.
+ */
+export type ClarifyQuestion = { id: string; intent: string; query: string; expectText: string }
+
+export const clarifyQuestions: ClarifyQuestion[] = [
+  { id: 'CL-01', intent: '비교 대상 · 항목 미지정', query: '비교해 주세요',
+    expectText: '칩 4개 — 정기예금 금리 · 신용대출 금리 · 정기예금 잔액 · 신용대출 잔액' },
+  { id: 'CL-02', intent: '지시어 · 대상 미지정', query: '그거 얼마나 남았어요?',
+    expectText: '칩 3개 — 대출 잔액 · 정기예금 만기까지 남은 기간 · 대출 만기까지 남은 기간' },
+  { id: 'CL-03', intent: '지시어 · 기한 대상 미지정', query: '이거 언제까지예요?',
+    expectText: '칩 3개 — 대출 만기 연장 신청 시점 · 대출 기한 연장 가능 기간 · 예금 휴면 분류 시점' },
+  { id: 'CL-04', intent: '수수료 종류 미지정', query: '수수료 얼마예요?',
+    expectText: '칩 2개 — 이체 수수료 · 중도상환수수료' },
+]
