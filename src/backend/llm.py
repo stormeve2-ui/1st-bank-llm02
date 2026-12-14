@@ -20,7 +20,15 @@ import httpx
 PROVIDER = os.getenv("LLM_PROVIDER", "anthropic").strip().lower()
 MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5").strip()
 MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "2048"))
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+# ★ 127.0.0.1 이다. Windows 에서 localhost 는 IPv6(::1)를 먼저 시도해 호출마다 약 2초를 잃는다(2026-12-15 실측).
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+
+# ★ 응답 지연 목표 5초(2026-12-15). Sonnet 5 는 thinking 을 생략하면 adaptive 로 돌며
+#   답 앞에 추론 토큰 500개 이상을 먼저 만든다 -> 첫 토큰 6.4초 · 완료 8.8초.
+#   끄면 첫 토큰 0.5초 · 완료 2.3초(같은 질문 실측). 상담형 조회 · 안내는 깊은 추론이 필요 없다.
+# ★ 모델을 바꿀 때 확인한다: Sonnet 5.5 · Opus 5.5 는 {"type": "disabled"} 를 400 으로 거부한다
+#   (Sonnet 5.5 는 {"type": "between_tools"}). LLM_MODEL 교체 시 이 값을 함께 본다.
+ANTHROPIC_THINKING = {"type": "disabled"}
 
 
 class LLMError(RuntimeError):
@@ -97,16 +105,24 @@ def probe() -> dict:
 # Anthropic (클라우드)
 # ---------------------------------------------------------------------------
 
+_client = None
+
+
 def _anthropic_client():
+    """클라이언트를 한 번만 만든다 — 호출마다 새로 만들면 매번 새 TLS 연결을 맺는다(분류 + 생성 = 질문당 2회)."""
+    global _client
+    if _client is not None:
+        return _client
     try:
         from anthropic import Anthropic
     except ImportError as e:  # pragma: no cover
         raise LLMError("anthropic 패키지가 없다. pip install anthropic") from e
-    return Anthropic()  # ANTHROPIC_API_KEY 를 환경에서 읽는다
+    _client = Anthropic()  # ANTHROPIC_API_KEY 를 환경에서 읽는다
+    return _client
 
 
 def _anthropic_generate(messages: list[dict], system: str | None) -> str:
-    kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages}
+    kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages, "thinking": ANTHROPIC_THINKING}
     if system:
         kwargs["system"] = system
     try:
@@ -119,7 +135,7 @@ def _anthropic_generate(messages: list[dict], system: str | None) -> str:
 
 
 def _anthropic_stream(messages: list[dict], system: str | None) -> Iterator[str]:
-    kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages}
+    kwargs = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": messages, "thinking": ANTHROPIC_THINKING}
     if system:
         kwargs["system"] = system
     try:

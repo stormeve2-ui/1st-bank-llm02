@@ -24,7 +24,8 @@ import time
 
 import httpx
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+# ★ 127.0.0.1 이다. Windows 에서 localhost 는 IPv6(::1)를 먼저 시도해 임베딩 1회가 2.2초 -> 0.12초로 갈린다(2026-12-15 실측).
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.getenv("EMBED_MODEL", "bge-m3").strip()
 
 # D-03 1절 확정값 · D-07 3.5절 `chunks.embedding VECTOR(1024)` 와 같은 값이어야 한다.
