@@ -18,6 +18,7 @@ import {
   type Citation, type Reply, type Session, type SourceDoc, type Turn,
 } from '@/lib/chat'
 import { clarifyQuestions, compoundQuestions, sampleQuestions } from '@/lib/evalQuestions'
+import ThinkingIndicator from '@/components/chat/ThinkingIndicator'
 import { ReplyText } from '@/components/chat/ReplyText'
 import { AnswerCardView, CitationCard } from '@/components/chat/AnswerBlocks'
 import CustomerPicker from '@/components/CustomerPicker'
@@ -452,7 +453,7 @@ export default function Assistant({
                 </div>}
               </div>
             })() : activeJob && job.current?.turn === turn.id && <div className="answer pending">
-              {phase === 'streaming' ? <p aria-hidden="true">{stream}<span className="cursor" /></p> : <div className="typing"><span className="dots" aria-hidden="true"><i /><i /><i /></span><span className="typing-label">{phase === 'checking' ? '질문 확인 중' : '조회 중'}</span></div>}
+              {phase === 'streaming' ? <p aria-hidden="true">{stream}<span className="cursor" /></p> : <ThinkingIndicator checking={phase === 'checking'} />}
             </div>}
           </div>)}
         </div>}

@@ -105,3 +105,38 @@ export const menuGroups: { label: string; root: string; items: MenuItem[] }[] = 
 ];
 
 export const menuItems = menuGroups.flatMap((group) => group.items);
+
+/** 화면 유형 (P-06 12절) — 서브메인 카드 · 검색 결과의 꼬리표. 복합 유형은 첫 유형을 쓴다 */
+export const kindLabels: Record<string, string> = {
+  "HT-1": "조회", "HT-2": "거래(모의)", "HT-3": "공개 정보", "HT-4": "상품", "HT-5": "신청 · 안내",
+};
+export const kindLabel = (kind: string) => kindLabels[kind.split(" ")[0]] ?? "";
+
+/** 서브메인 머리말 — 그룹 루트(`/inquiry` 등)로 들어왔을 때 보여 주는 소개 문구 */
+export const groupIntros: Record<string, string> = {
+  inquiry: "보유 계좌 · 거래내역 · 만기 현황과 금리 · 수수료를 조회합니다.",
+  transfer: "계좌이체 · 예약이체 · 자동이체 등 이체 서비스를 모았습니다. 모든 거래는 모의 화면입니다.",
+  bills: "지로 · 지방세 · 국세 · 4대 보험료 등 공과금을 납부하고 납부 내역을 확인합니다.",
+  fx: "환율 조회와 외화송금 · 환전 서비스를 안내합니다.",
+  catalog: "예금 · 대출 · 신탁 · 연금 · 보험 상품 정보를 확인합니다. 상품 정보는 가입 권유가 아닙니다.",
+  deposit: "예금 상품 정보와 추가납부 · 해지 · 재예치 등 보유 예금 관리 메뉴입니다.",
+  loan: "대출 계좌 · 이율 조회와 이자납입 · 상환 등 대출 관리 메뉴입니다.",
+  trust: "신탁 상품과 연금저축신탁 관리 메뉴입니다.",
+  my: "나의 금융현황 · 개인정보 · 증명서 등 개인 서비스를 모았습니다.",
+};
+
+export const groupOf = (root: string) => menuGroups.find((group) => group.root === root);
+
+/** 공백 · 대소문자를 무시한 포함 검사. 검색어가 여러 단어면 모두 포함해야 한다 */
+const compact = (text: string) => text.replace(/\s+/g, "").toLowerCase();
+export function matches(text: string, term: string) {
+  const target = compact(text);
+  const words = term.trim().split(/\s+/).filter(Boolean);
+  return words.length > 0 && (target.includes(compact(term)) || words.every((word) => target.includes(compact(word))));
+}
+
+export function searchMenus(term: string) {
+  return menuGroups.flatMap((group) => group.items
+    .filter((item) => matches(`${item.label} ${group.label}`, term))
+    .map((item) => ({ ...item, group: group.label })));
+}

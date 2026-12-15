@@ -71,9 +71,9 @@ export function Table({ headers, rows, align }: { headers: string[]; rows: React
   </tbody></table></div> : <p className="empty">표시할 내역이 없습니다.</p>
 }
 
-export function Breadcrumb({ title, parent, go }: { title: string; parent?: string; go: Navigate }) {
+export function Breadcrumb({ title, parent, parentTo, go }: { title: string; parent?: string; parentTo?: string; go: Navigate }) {
   return <nav aria-label="현재 위치" className="breadcrumb">
     <NavLink to="/" go={go}>홈</NavLink><ChevronRight size={14} />
-    {parent && <>{parent}<ChevronRight size={14} /></>}<span aria-current="page">{title}</span>
+    {parent && <>{parentTo ? <NavLink to={parentTo} go={go}>{parent}</NavLink> : parent}<ChevronRight size={14} /></>}<span aria-current="page">{title}</span>
   </nav>
 }

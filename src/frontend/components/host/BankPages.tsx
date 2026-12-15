@@ -6,6 +6,8 @@ import { accounts, asOf, cofixRates, cofixTime, customers, depositRates, deposit
 import { menuGroups, menuItems } from '@/lib/menus'
 import { hostPages } from '@/lib/hostPages'
 import MenuPage from '@/components/host/MenuPage'
+import ProductDetail, { CatalogAll, ProductCards } from '@/components/host/ProductDetail'
+import { depositSlug, findProduct, productPath } from '@/lib/products'
 import CustomerPicker from '@/components/CustomerPicker'
 import { Breadcrumb, Button, Heading, Input, NavLink, Select, Table, type Navigate, type OpenAI } from '@/components/ui'
 
@@ -37,12 +39,12 @@ export function CustomerSelect({ customer, choose, go }: {
   </main>
 }
 
-function DepositTable({ sort = 'term', selected, change }: { sort?: string; selected?: number; change?: (index: number) => void }) {
+function DepositTable({ sort = 'term', selected, change, go }: { sort?: string; selected?: number; change?: (index: number) => void; go?: Navigate }) {
   const data = depositRates.map((item, i) => ({ ...item, i }))
   data.sort((a, b) => sort === 'rate' ? b.rate - a.rate : sort === 'name' ? a.name.localeCompare(b.name, 'ko') : a.term - b.term)
   return <Table align={change ? ['center'] : undefined} headers={[...(change ? ['선택'] : []), '상품명', '계약기간', '고시 금리 (연)', '직전 대비 (%p)']} rows={data.map((item) => [
     ...(change ? [<Input aria-label={`${item.name} ${item.term || ''}개월 선택`} type="radio" name="rate" onChange={() => change(item.i)} checked={selected === item.i} />] : []),
-    `퍼스트뱅크 ${item.name}`, item.term ? `${item.term}개월` : '—', <span className="number-date"><b>{item.rate.toFixed(2)}%</b><small> ({depositTime})</small></span>, item.change,
+    go ? <NavLink className="text-link" to={productPath(depositSlug(item.name))} go={go}>퍼스트뱅크 {item.name}<ChevronRight size={15} /></NavLink> : `퍼스트뱅크 ${item.name}`, item.term ? `${item.term}개월` : '—', <span className="number-date"><b>{item.rate.toFixed(2)}%</b><small> ({depositTime})</small></span>, item.change,
   ])} />
 }
 function CofixTable() {
@@ -60,7 +62,7 @@ function Compare({ go }: { go: Navigate }) {
     <div className="card-toolbar"><div className="tabs">{['예금', '대출'].map((label) => <Button key={label} aria-pressed={label === tab} onClick={() => { setTab(label); setSelected(undefined) }}>{label}</Button>)}</div>
       {tab === '예금' && <label>정렬 기준 <Select value={sort} onChange={(e) => setSort(e.target.value)}><option value="term">계약기간순</option><option value="name">상품명순</option><option value="rate">금리 높은 순</option></Select></label>}</div>
     <p className="context-note">{tab === '대출' ? '상품명순' : { term: '계약기간순', name: '상품명순', rate: '금리 높은 순' }[sort]}으로 나열했습니다. 순서는 추천이 아닙니다.</p>
-    {tab === '예금' ? <DepositTable sort={sort} change={setSelected} selected={selected} /> :
+    {tab === '예금' ? <DepositTable sort={sort} change={setSelected} selected={selected} go={go} /> :
       <Table headers={['상품명', '금리 방식', '상환 방식']} rows={['일반 신용대출', '직장인 신용대출'].map((name) => [`퍼스트뱅크 ${name}`, '변동 또는 고정', '만기일시 · 원리금균등'])} />}
     <Disclosure />
     {tab === '예금' && <Button variant="primary" disabled={!item?.term || item.name === '정기적금'} onClick={() => item && go(`/simulate?term=${item.term}&rate=${item.rate}`)}><Calculator size={18} />이 조건으로 계산해 보기</Button>}
@@ -160,7 +162,8 @@ export default function BankPages({ path, query, go, openAI, customer }: Props) 
   const group = menuGroups.find((g) => path.split('/')[1] === g.root)
   const entry = menuItems.find((item) => item.path === path)
   const selectedNotice = path.startsWith('/news/') ? notices[Number(path.split('/')[2]) - 1] : undefined
-  const title = selectedNotice?.title || ({
+  const product = findProduct(path)
+  const title = product?.name || selectedNotice?.title || ({
     '/products': '상품 정보 비교', '/simulate': '계산 시뮬레이션', '/news': '새소식',
     '/branches': '영업점 찾기', '/about': '은행소개', '/inquiry/rates': '금리 · 수수료 안내',
     '/bills/my': 'My공과금',
@@ -170,21 +173,24 @@ export default function BankPages({ path, query, go, openAI, customer }: Props) 
     '/transfer/auto', '/transfer/switch', '/loan/accounts', '/loan/transactions', '/loan/details', '/loan/rates',
   ].includes(path)
   return <main id="main" className="container inner-page">
-    <Breadcrumb title={title} parent={group?.label} go={go} />
+    <Breadcrumb title={title} parent={group?.label} parentTo={group ? `/${group.root}` : undefined} go={go} />
     <header className="page-banner"><div><span>퍼스트뱅크 인터넷뱅킹</span><Heading as="h1">{title}</Heading></div><Landmark size={46} strokeWidth={1} /></header>
     <div className={`inner-grid ${group ? 'with-nav' : ''}`}>
-      {group && <nav className="panel section-nav" aria-label={`${group.label} 메뉴`}><Heading>{group.label}</Heading>{group.items.map((item) => <NavLink to={item.path} go={go} key={item.id} aria-current={path === item.path ? 'page' : undefined}>{item.label}<ChevronRight size={15} /></NavLink>)}</nav>}
+      {group && <nav className="panel section-nav" aria-label={`${group.label} 메뉴`}><Heading><NavLink to={`/${group.root}`} go={go}>{group.label}</NavLink></Heading>{group.items.map((item) => <NavLink to={item.path} go={go} key={item.id} aria-current={path === item.path ? 'page' : undefined}>{item.label}<ChevronRight size={15} /></NavLink>)}</nav>}
       <section className="panel inner-card">
-        {path === '/products' ? <Compare go={go} /> :
+        {product ? <ProductDetail product={product} go={go} openAI={openAI} /> :
+          path === '/catalog/all' ? <CatalogAll go={go} /> :
+          path === '/products' ? <Compare go={go} /> :
           path === '/simulate' ? <Simulation query={query} /> :
           path === '/inquiry/rates' || path === '/my/limits' ? <RatePage key={path + query.toString()} query={path === '/my/limits' ? new URLSearchParams('tab=limits') : query} openAI={openAI} /> :
           selectedNotice ? <><time>{selectedNotice.date}</time><p className="article-copy">{selectedNotice.body}</p>{selectedNotice.source && <Button className="chip source-chip" onClick={() => openAI('source', selectedNotice.source)}><FileText size={17} />관련 약관<ChevronRight size={16} /></Button>}<NavLink className="back-link list-back" to="/news" go={go}><ArrowLeft size={16} />새소식 목록</NavLink></> :
           path === '/news' ? <div className="news-list">{notices.map((item, i) => <NavLink to={`/news/${i + 1}`} go={go} key={item.title}><span>{item.title}</span><time>{item.date}</time></NavLink>)}</div> :
           path === '/branches' || path === '/about' ? <><Heading as="h3">{path === '/branches' ? '교육용 영업점 안내' : '퍼스트뱅크 소개'}</Heading><p className="article-copy">퍼스트뱅크는 교육용 가상 금융기관입니다. 실제 영업점이나 금융 거래 서비스를 운영하지 않습니다.</p><Button variant="outline" onClick={() => openAI('handoff')}>상담원 연결 안내</Button></> :
           path === '/fx/rates' ? <><Heading as="h3">환율 고시표</Heading><Table headers={['통화', '매매기준율 (원)']} rows={fxRates.map(([label, , number]) => [label, <span className="number-date">{number} <small>({depositTime} · 1회차)</small></span>])} /><p className="document-note">이 환율은 교육용 모의 값입니다. AI 상담은 환율을 안내하지 않습니다.</p></> :
-          ['/catalog/all', '/catalog/deposit', '/deposit/products', '/deposit/branch'].includes(path) ? <><Heading as="h3">예금 상품 및 고시 금리</Heading><DepositTable /><Disclosure /><NavLink className="button primary" to="/products" go={go}>상품 정보 비교<ArrowRight size={16} /></NavLink></> :
-          path === '/catalog/loan' || path === '/loan/products' ? <><Heading as="h3">신용대출 상품</Heading><Table headers={['상품', '금리 방식', '상환 방식']} rows={['직장인 신용대출', '일반 신용대출'].map((label) => [`퍼스트뱅크 ${label}`, '변동 또는 고정', '만기일시 · 원리금균등'])} /><CofixTable /><Disclosure /></> :
-          path === '/catalog/pension' ? <><Heading as="h3">퇴직연금 / IRP</Heading><Table headers={['분류', '안내']} rows={[[ '개인형 IRP', '퇴직금 수령 · 추가 납입 계좌' ], ['확정기여형(DC)', '회사가 가입한 제도의 가입자 안내']]} /></> :
+          ['/catalog/deposit', '/deposit/products', '/deposit/branch'].includes(path) ? <><Heading as="h3" className="table-title">예금 상품</Heading><ProductCards category="deposit" go={go} /><Heading as="h3" className="table-title">고시 금리</Heading><DepositTable go={go} /><Disclosure /><NavLink className="button primary" to="/products" go={go}>상품 정보 비교<ArrowRight size={16} /></NavLink></> :
+          path === '/catalog/loan' || path === '/loan/products' ? <><Heading as="h3" className="table-title">신용대출 상품</Heading><ProductCards category="loan" go={go} /><Heading as="h3" className="table-title">대출 기준금리 (COFIX)</Heading><CofixTable /><Disclosure /></> :
+          path === '/catalog/pension' ? <><Heading as="h3" className="table-title">퇴직연금 / IRP</Heading><ProductCards category="pension" go={go} /></> :
+          path === '/catalog/trust' || path === '/catalog/insurance' ? <><ProductCards category={path === '/catalog/trust' ? 'trust' : 'insurance'} go={go} /><MenuPage key={path} blocks={hostPages[path](customer)} customer={customer} go={go} openAI={openAI} /></> :
           path === '/transfer/account' ? <MockForm path={path} customer={customer} /> :
           hostPages[path] ? <MenuPage key={path} blocks={hostPages[path](customer)} customer={customer} go={go} openAI={openAI} /> :
           personalExample ? <Personal path={path} customer={customer} go={go} /> :

@@ -66,7 +66,7 @@ export default function Home({ go, openAI, customer }: { go: Navigate; openAI: O
   return <main id="main" className="home">
     <div className="feature-zone">
       <div className="container feature-grid">
-        <section className="hero" aria-label="서비스 안내 슬라이드" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+        <section className={paused ? 'hero motion-paused' : 'hero'} aria-label="서비스 안내 슬라이드" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
           onFocus={() => setHovered(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setHovered(false) }}>
           {slide.icon ? <div className="slide-symbol" aria-hidden="true"><slide.icon size={92} strokeWidth={1.1} /></div> : <img className="hero-art" src="/financial-guide.webp" alt="" fetchPriority="high" />}
           <div className="hero-content" key={current}>
