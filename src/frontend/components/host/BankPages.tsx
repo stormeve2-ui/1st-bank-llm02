@@ -1,11 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowRight, Calculator, ChevronRight, CircleAlert, FileText, Info, Landmark, WalletCards } from 'lucide-react'
-import { accounts, asOf, cofixRates, cofixTime, customers, depositRates, depositTime, disclosure, fxRates, notices, transactions, won } from '@/lib/banking'
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Calculator, ChevronRight, FileText, Info, Landmark, WalletCards } from 'lucide-react'
+import { accountInfo, accounts, asOf, cofixRates, cofixTime, customers, depositRates, depositTime, disclosure, fxRates, notices, transactions, won } from '@/lib/banking'
 import { menuGroups, menuItems } from '@/lib/menus'
 import { hostPages } from '@/lib/hostPages'
 import MenuPage from '@/components/host/MenuPage'
+import TransferPage from '@/components/host/TransferPage'
 import ProductDetail, { CatalogAll, ProductCards } from '@/components/host/ProductDetail'
 import { depositSlug, findProduct, productPath } from '@/lib/products'
 import CustomerPicker from '@/components/CustomerPicker'
@@ -134,27 +135,13 @@ function Personal({ path, go, customer }: Pick<Props, 'path' | 'go' | 'customer'
   return <>
     {!loanOnly && <div className="tabs">{['예금', '대출'].map((label) => <Button key={label} aria-pressed={label === tab} onClick={() => setTab(label)}>{label}</Button>)}</div>}
     <p className="context-note">{customers[customer].name}님의 보유 상품 · {asOf} 기준 · 모의</p>
-    <Table headers={['상품명', '유형', '잔액', '적용 이율 (연)', '만기일']} rows={filtered.map(([name, type, amount, rate, maturity]) => [
+    <Table align={['left', 'left', 'right', 'right', 'left', 'center']} headers={['상품명', '유형', '잔액', '적용 이율 (연)', '만기일', '바로가기']} rows={filtered.map(([name, type, amount, rate, maturity]) => [
       <NavLink className="text-link" to={loanOnly ? '/loan/transactions' : '/inquiry/transactions'} go={go}>퍼스트뱅크 {name}<ChevronRight size={15} /></NavLink>,
       type, won(amount), <span className="number-date"><b>{rate}%</b><small> ({type === '신용대출' || type === '입출금' ? '적용' : '약정'})</small></span>, maturity || '—',
+      type === '입출금' ? <NavLink className="button primary row-action" to={`/transfer/account?from=${encodeURIComponent(accountInfo[customer].find((a) => a.type === '입출금')?.no ?? '')}`} go={go}><ArrowLeftRight size={15} />이체</NavLink>
+        : type === '신용대출' ? <NavLink className="button outline row-action" to="/loan/interest" go={go}>이자납입</NavLink> : <NavLink className="button outline row-action" to="/inquiry/transactions" go={go}>거래내역</NavLink>,
     ])} />
     {path === '/loan/rates' && <><p className="context-note">{customer === 0 ? '적용 기준금리 3.12% + 가산 2.40%p − 우대 0.30%p = 5.22%. 변동일 직전 영업일의 공시값으로 다음 금리가 정해집니다.' : '변동 기준금리 구성 내역이 없습니다.'}</p><CofixTable /><Disclosure /></>}
-  </>
-}
-
-function MockForm({ customer, path }: Pick<Props, 'customer' | 'path'>) {
-  const [done, setDone] = useState(false)
-  const transfer = path.startsWith('/transfer')
-  return <>
-    <div className="alert warning"><CircleAlert size={18} /><p>모의 화면입니다. 실제 거래는 처리되지 않습니다.</p></div>
-    <form className="bank-form" onSubmit={(e) => { e.preventDefault(); setDone(true) }} onChange={() => setDone(false)}>
-      {customer !== null && <label>{transfer ? '출금 계좌' : '보유 상품'}<Select>{accounts[customer].filter((a) => !transfer || a[1] === '입출금').map((a) => <option key={a[0]}>{a[0]} · {won(a[2])}</option>)}</Select></label>}
-      {transfer && <label>입금 은행<Select><option>당행</option><option>타행</option></Select></label>}
-      <label>금액 (원)<Input type="number" min={1} max={customer === 3 && transfer ? 1000000 : 10000000} placeholder="모의 금액을 입력하세요" required /></label>
-      <Button type="submit" variant="primary">확인(모의)</Button>
-    </form>
-    {transfer && <p className="context-note">온라인 이체 수수료는 면제됩니다.{customer === 3 ? ' 한도제한계좌의 온라인 이체는 1일 100만원까지입니다.' : ''}</p>}
-    {done && <div className="alert" role="status"><Info size={18} /><p>모의 화면입니다. 입력한 내용은 저장되거나 처리되지 않았습니다.</p></div>}
   </>
 }
 
@@ -191,7 +178,7 @@ export default function BankPages({ path, query, go, openAI, customer }: Props) 
           path === '/catalog/loan' || path === '/loan/products' ? <><Heading as="h3" className="table-title">신용대출 상품</Heading><ProductCards category="loan" go={go} /><Heading as="h3" className="table-title">대출 기준금리 (COFIX)</Heading><CofixTable /><Disclosure /></> :
           path === '/catalog/pension' ? <><Heading as="h3" className="table-title">퇴직연금 / IRP</Heading><ProductCards category="pension" go={go} /></> :
           path === '/catalog/trust' || path === '/catalog/insurance' ? <><ProductCards category={path === '/catalog/trust' ? 'trust' : 'insurance'} go={go} /><MenuPage key={path} blocks={hostPages[path](customer)} customer={customer} go={go} openAI={openAI} /></> :
-          path === '/transfer/account' ? <MockForm path={path} customer={customer} /> :
+          path === '/transfer/account' ? (customer === null ? <p className="empty">고객을 선택하면 이체할 수 있습니다.</p> : <TransferPage key={`${customer}-${query.get('from') ?? ''}`} customer={customer} query={query} go={go} openAI={openAI} />) :
           hostPages[path] ? <MenuPage key={path} blocks={hostPages[path](customer)} customer={customer} go={go} openAI={openAI} /> :
           personalExample ? <Personal path={path} customer={customer} go={go} /> :
           <><p className="empty">요청하신 페이지를 찾을 수 없습니다.</p><NavLink className="button primary" to="/" go={go}>홈으로<ArrowRight size={16} /></NavLink></>}

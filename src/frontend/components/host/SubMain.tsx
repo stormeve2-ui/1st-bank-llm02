@@ -81,7 +81,8 @@ function Cofix() {
 function MyDeposits({ c, go }: Ctx) {
   if (c === null) return <AskCustomer go={go} />
   const list = accountInfo[c] ?? []
-  return <Rows rows={list.map((a) => [<>{a.name}<small className="sum-sub">{a.no}{a.restricted ? ' · 한도제한계좌' : ''}</small></>, <b>{won(a.balance)}</b>])} />
+  return <Rows rows={list.map((a) => [<>{a.name}<small className="sum-sub">{a.no}{a.restricted ? ' · 한도제한계좌' : ''}</small></>,
+    <span className="sum-balance"><b>{won(a.balance)}</b>{a.type === '입출금' && <NavLink className="sum-transfer" to={`/transfer/account?from=${encodeURIComponent(a.no)}`} go={go}>이체</NavLink>}</span>])} />
 }
 function MyLoans({ c, go }: Ctx) {
   if (c === null) return <AskCustomer go={go} />
